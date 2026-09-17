@@ -158,7 +158,7 @@ struct WhispApp: App {
                 sound?.play()
             })
         _controller = State(initialValue: controller)
-        _fileQueueModel = State(initialValue: FileQueueModel(
+        let fileQueueModel = FileQueueModel(
             queue: TranscriptionQueue(
                 router: TranscriptionBackends.makeRouter(),
                 textPostProcessor: { text in
@@ -190,7 +190,11 @@ struct WhispApp: App {
                     }
                     return result
                 }
-            )))
+            ))
+        // Consume the queue from app launch, not from a window `.task` (see FileQueueModel.start).
+        fileQueueModel.modelContainer = container
+        fileQueueModel.start()
+        _fileQueueModel = State(initialValue: fileQueueModel)
 
         // Power Mode applies the active profile's locale to the next dictation session.
         // Profiles start empty; the management UI is a later refinement.
@@ -235,7 +239,6 @@ struct WhispApp: App {
             .modelContainer(container)
             .task { await startHotkeys() }
             .task { await startContext() }
-            .task { fileQueueModel.modelContainer = container; await fileQueueModel.start() }
             .task { await startConferenceHotkeys() }
             .task { await startFilePickerHotkey() }
             .sheet(isPresented: .init(get: { !didOnboard }, set: { if !$0 { didOnboard = true } })) {

@@ -15,18 +15,26 @@ final class FileQueueModel {
     @ObservationIgnored var modelContainer: ModelContainer?
     @ObservationIgnored private let queue: TranscriptionQueue
     @ObservationIgnored private var persistedIDs = Set<UUID>()
+    @ObservationIgnored private var consumer: Task<Void, Never>?
 
     init(queue: TranscriptionQueue) { self.queue = queue }
 
-    func start() async {
-        for await jobs in queue.updates {
-            for job in jobs {
-                // Persist once on completion, but keep the row so it can link to the saved record.
-                if case .done(let text) = job.state, persistedIDs.insert(job.id).inserted {
-                    persist(job, text: text)
+    /// Starts the one long-lived consumer of `queue.updates`. Idempotent, and deliberately not a
+    /// view `.task`: `updates` is single-consumer, so cancelling its consumer (the main window
+    /// closing) finishes the stream for good — jobs would then never update or be saved.
+    func start() {
+        guard consumer == nil else { return }
+        consumer = Task { [weak self, queue] in
+            for await jobs in queue.updates {
+                guard let self else { return }
+                for job in jobs {
+                    // Persist once on completion, but keep the row so it can link to the saved record.
+                    if case .done(let text) = job.state, self.persistedIDs.insert(job.id).inserted {
+                        self.persist(job, text: text)
+                    }
                 }
+                self.jobs = jobs
             }
-            self.jobs = jobs
         }
     }
 
