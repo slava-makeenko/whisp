@@ -124,13 +124,13 @@ struct TranscriptSummaryView: View {
                 } else {
                     Button(summary.isEmpty ? "Summarize" : "Regenerate") { Task { await run() } }
                         .font(.callout.weight(.medium)).foregroundStyle(Theme.accent)
-                        .buttonStyle(.plain).pointingCursor()
+                        .buttonStyle(.bordered)
                         .disabled(transcript.isEmpty)
                 }
             }
 
             if let error {
-                Text(error).font(.callout).foregroundStyle(.orange)
+                Text(error).font(.callout).foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             } else if !summary.isEmpty {
                 Text(LocalizedStringKey(summary))   // renders the model's **markdown** emphasis
@@ -143,9 +143,7 @@ struct TranscriptSummaryView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Theme.cardBG, in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous).stroke(Theme.hairline))
+        .padding(.vertical, 8)
     }
 
     private func run() async {

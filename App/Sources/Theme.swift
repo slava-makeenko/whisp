@@ -82,6 +82,17 @@ enum Theme {
     static let badge    = paletteColor { $0.highlight }
     static let danger   = adaptive(hex(0xB05340), hex(0xC97A66))
 
+    /// Blue, green, purple, pink, teal, indigo and brown, readable in either appearance.
+    static let speakerColors: [Color] = [
+        adaptive(hex(0x3569A8), hex(0x82AFE3)),
+        adaptive(hex(0x387848), hex(0x85BF92)),
+        adaptive(hex(0x8055A5), hex(0xBB98DB)),
+        adaptive(hex(0xA34878), hex(0xD990B5)),
+        adaptive(hex(0x28787D), hex(0x7BBFC4)),
+        adaptive(hex(0x5859A6), hex(0xA4A5E0)),
+        adaptive(hex(0x88603F), hex(0xC5A17E)),
+    ]
+
     static let selection = adaptive(
         NSColor(srgbRed: 0.126, green: 0.129, blue: 0.169, alpha: 0.07),
         NSColor.white.withAlphaComponent(0.07))
@@ -223,17 +234,6 @@ struct CardSection<Content: View>: View {
                 .toggleStyle(.switch)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-struct CardCaption: View {
-    let text: LocalizedStringKey
-    init(_ text: LocalizedStringKey) { self.text = text }
-    var body: some View {
-        Text(text)
-            .font(.callout)
-            .foregroundStyle(Theme.secondaryText)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

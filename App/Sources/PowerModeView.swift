@@ -26,46 +26,39 @@ struct PowerModeView: View {
     private var rules: [AppEnhancementRule] { AppEnhancementRule.decode(rulesJSON) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                ScreenHeader("Power Mode")
-
-                CardSection("Per-app formatting") {
-                    if rules.isEmpty {
-                        Text("No rules yet. Add an app below to give it its own formatting style.")
-                            .font(.title2).foregroundStyle(Theme.secondaryText)
-                    }
-                    ForEach(rules) { rule in
-                        HStack(spacing: 12) {
-                            Text(rule.appName)
-                            Spacer()
-                            Picker("", selection: styleBinding(for: rule.bundleID)) {
-                                ForEach(EnhancementStyle.allCases) { Text(LocalizedStringKey($0.name)).tag($0.rawValue) }
-                            }
-                            .labelsHidden()
-                            .frame(width: 150)
-                            Button { deleteRule(rule.bundleID) } label: {
-                                Image(systemName: "trash").font(.callout)
-                            }
-                            .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
-                        }
-                        if rule.id != rules.last?.id { Divider().overlay(Theme.hairline) }
-                    }
-                    Menu("Add app…") {
-                        ForEach(runningApps, id: \.bundleID) { app in
-                            Button(app.name) { addRule(bundleID: app.bundleID, name: app.name) }
-                        }
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+        Form {
+            Section {
+                if rules.isEmpty {
+                    Text("No rules yet. Add an app below to give it its own formatting style.")
+                        .foregroundStyle(Theme.secondaryText)
                 }
-
-                CardCaption("In Auto mode, dictating into one of these apps uses its style instead of the per-app heuristic. A specific mode (chosen on Home or in the menu bar) overrides Auto entirely. Only text is sent to an LLM — never audio.")
+                ForEach(rules) { rule in
+                    HStack(spacing: 12) {
+                        Picker(rule.appName, selection: styleBinding(for: rule.bundleID)) {
+                            ForEach(EnhancementStyle.allCases) {
+                                Text(LocalizedStringKey($0.name)).tag($0.rawValue)
+                            }
+                        }
+                        Button("Delete rule", systemImage: "trash", role: .destructive) { deleteRule(rule.bundleID) }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                    }
+                }
+                Menu("Add app…") {
+                    ForEach(runningApps, id: \.bundleID) { app in
+                        Button(app.name) { addRule(bundleID: app.bundleID, name: app.name) }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            } header: {
+                Text("Per-app formatting")
+            } footer: {
+                Text("In Auto mode, dictating into one of these apps uses its style instead of the per-app heuristic. A specific mode (chosen on Home or in the menu bar) overrides Auto entirely. Only text is sent to an LLM — never audio.")
+                    .foregroundStyle(Theme.secondaryText)
             }
-            .padding(.horizontal, 28).padding(.bottom, 28).padding(.top, 32)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .background(Theme.windowBG)
     }

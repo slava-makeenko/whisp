@@ -15,6 +15,7 @@ struct WhispApp: App {
     @State private var controller: DictationController
     @State private var fileQueueModel: FileQueueModel
     @State private var conferenceController: ConferenceController
+    @State private var echoCleaningStore = EchoCleaningStore()
     @State private var modelStore = LocalModelStore()
     @State private var onboarding = OnboardingModel(permissions: SystemPermissions())
     @StateObject private var updaterController = UpdaterController()
@@ -236,6 +237,7 @@ struct WhispApp: App {
             .environmentObject(updaterController)
             .environment(controller)
             .environment(conferenceController)
+            .environment(echoCleaningStore)
             .environment(fileQueueModel)
             .environment(modelStore)
             .environment(\.locale, appLocale)
