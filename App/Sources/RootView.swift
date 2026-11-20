@@ -64,7 +64,6 @@ struct RootView: View {
         .navigationSplitViewStyle(.balanced)
         .ignoresSafeArea(.all, edges: .top)
         .tint(Theme.accent)
-        .font(.geist(size: 13))
         .preferredColorScheme(preferredScheme)
         .wispWindowChrome()
         .id(themePalette)
@@ -85,7 +84,7 @@ struct RootView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             Text(appVersion)
-                .font(.geist(size: 11))
+                .font(.subheadline)
                 .foregroundStyle(Theme.secondaryText.opacity(0.6))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -101,7 +100,7 @@ struct RootView: View {
                     .resizable().renderingMode(.template).frame(width: 19, height: 19)
                     .foregroundStyle(Theme.primaryText)
                 Text("whisp")
-                    .font(.geist(size: 19, weight: .bold))
+                    .font(.title2.weight(.bold))
                     .foregroundStyle(Theme.primaryText)
             }
             .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 16)
@@ -157,11 +156,11 @@ private struct UpdateSidebarCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: icon)
-                        .font(.geist(size: 13, weight: .semibold))
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(Theme.accent)
                         .frame(width: 18)
                     Text(message)
-                        .font(.geist(size: 12, weight: .medium))
+                        .font(.callout.weight(.medium).monospacedDigit())
                         .foregroundStyle(Theme.primaryText)
                         .lineLimit(2)
                 }
@@ -182,7 +181,7 @@ private struct UpdateSidebarCard: View {
 
                 if let actionTitle = status.actionTitle {
                     Button(actionTitle, action: install)
-                        .font(.geist(size: 12, weight: .semibold))
+                        .font(.callout.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -223,11 +222,11 @@ private struct SidebarRow: View {
         Button(action: action) {
             HStack(spacing: 11) {
                 Image(systemName: symbol)
-                    .font(.geist(size: 15))
+                    .font(.title3)
                     .foregroundStyle(selected ? Theme.accent : Theme.secondaryText)
                     .frame(width: 20)
                 Text(LocalizedStringKey(title))
-                    .font(.geist(size: 14, weight: selected ? .semibold : .medium))
+                    .font(.title3.weight(selected ? .semibold : .medium))
                     .foregroundStyle(selected ? Theme.primaryText : Theme.secondaryText)
                 Spacer(minLength: 0)
                 if badge {

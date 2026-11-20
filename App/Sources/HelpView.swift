@@ -28,7 +28,7 @@ struct HelpView: View {
 
                 CardSection("Smarter formatting with a cloud key") {
                     Text("By default whisp cleans up your dictation on-device (Local). Connect a Groq API key for LLM-grade formatting — Email, Message, and Code modes. Only the text is ever sent; your audio never leaves the Mac.")
-                        .font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
+                        .font(.body).foregroundStyle(Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -58,8 +58,8 @@ struct HelpView: View {
 
     private func helpRow(_ title: LocalizedStringKey, _ body: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.geist(size: 14, weight: .semibold)).foregroundStyle(Theme.primaryText)
-            Text(body).font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
+            Text(title).font(.title3.weight(.semibold)).foregroundStyle(Theme.primaryText)
+            Text(body).font(.body).foregroundStyle(Theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -68,12 +68,12 @@ struct HelpView: View {
     private func step(_ number: Int, _ markdown: LocalizedStringKey) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Text("\(number)")
-                .font(.geistMono(size: 12, weight: .semibold))
+                .font(.callout.weight(.semibold).monospacedDigit())
                 .foregroundStyle(Theme.accent)
                 .frame(width: 22, height: 22)
                 .background(Theme.accentSoft, in: Circle())
             Text(markdown)
-                .font(.geist(size: 13)).foregroundStyle(Theme.primaryText)
+                .font(.body).foregroundStyle(Theme.primaryText)
                 .tint(Theme.accent)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -83,9 +83,9 @@ struct HelpView: View {
     private func linkRow(_ title: LocalizedStringKey, url: String) -> some View {
         Link(destination: URL(string: url)!) {
             HStack {
-                Text(title).font(.geist(size: 14, weight: .medium)).foregroundStyle(Theme.primaryText)
+                Text(title).font(.title3.weight(.medium)).foregroundStyle(Theme.primaryText)
                 Spacer()
-                Image(systemName: "arrow.up.forward").font(.geist(size: 12)).foregroundStyle(Theme.secondaryText)
+                Image(systemName: "arrow.up.forward").font(.callout).foregroundStyle(Theme.secondaryText)
             }
             .contentShape(Rectangle())
         }

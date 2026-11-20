@@ -236,7 +236,7 @@ struct CardSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
                 Text(title)
-                    .font(.geist(size: 12, weight: .semibold))
+                    .font(.callout.weight(.semibold))
                     .foregroundStyle(Theme.secondaryText)
             }
             VStack(alignment: .leading, spacing: 14) { content }
@@ -254,7 +254,7 @@ struct CardCaption: View {
     init(_ text: LocalizedStringKey) { self.text = text }
     var body: some View {
         Text(text)
-            .font(.geist(size: 12))
+            .font(.callout)
             .foregroundStyle(Theme.secondaryText)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -282,7 +282,7 @@ struct WispMenuPicker<Value: Hashable>: View {
                     Text(LocalizedStringKey(options.first { $0.value == selection }?.label ?? ""))
                         .foregroundStyle(Theme.primaryText)
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.geist(size: 9)).foregroundStyle(Theme.secondaryText)
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
                 }
             }
             .menuStyle(.borderlessButton).fixedSize()
@@ -317,8 +317,8 @@ struct GlassPillButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: systemImage).font(.geist(size: 13, weight: .semibold))
-                Text(title).font(.geist(size: 13, weight: .semibold))
+                Image(systemName: systemImage).font(.body.weight(.semibold))
+                Text(title).font(.body.weight(.semibold))
             }
             .foregroundStyle(Theme.primaryText)
             .padding(.horizontal, 14).padding(.vertical, 8)
@@ -346,11 +346,11 @@ struct StatFigure: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             Text(value)
-                .font(.geistMono(size: size, weight: .semibold))
+                .font(.geist(size: size, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Theme.primaryText)
                 .contentTransition(.numericText())
             Text(unit)
-                .font(.geist(size: 12))
+                .font(.callout)
                 .foregroundStyle(Theme.mutedText)
         }
     }
@@ -361,7 +361,7 @@ struct DateOverline: View {
     let text: String
     var body: some View {
         Text(text.uppercased())
-            .font(.geistMono(size: 11, weight: .medium))
+            .font(.subheadline.weight(.medium).monospacedDigit())
             .tracking(1.2)
             .foregroundStyle(Theme.mutedText)
     }

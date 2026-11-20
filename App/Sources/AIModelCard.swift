@@ -33,17 +33,17 @@ struct AIModelCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.down.circle")
-                    .font(.geist(size: 13))
+                    .font(.body)
                     .foregroundStyle(Theme.accent)
                 Text(model.displayName)
-                    .font(.geist(size: 13, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.primaryText)
                 Spacer()
                 Button {
                     store.cancelDownload(model)
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.geist(size: 14))
+                        .font(.title3)
                         .foregroundStyle(Theme.secondaryText)
                 }
                 .buttonStyle(.plain)
@@ -57,11 +57,11 @@ struct AIModelCard: View {
 
             HStack {
                 Text("Downloading…")
-                    .font(.geist(size: 11))
+                    .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
                 Spacer()
                 Text("\(Int(progress * 100))%  of \(model.sizeFormatted)")
-                    .font(.geist(size: 11))
+                    .font(.subheadline.monospacedDigit())
                     .foregroundStyle(Theme.secondaryText)
             }
         }
@@ -76,9 +76,9 @@ struct AIModelCard: View {
     private func activeChip(_ model: OnDeviceModel) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "cpu")
-                .font(.geist(size: 11))
+                .font(.subheadline)
             Text("On-device AI · \(model.displayName)")
-                .font(.geist(size: 12, weight: .medium))
+                .font(.callout.weight(.medium))
         }
         .foregroundStyle(Theme.accent)
         .padding(.horizontal, 12)

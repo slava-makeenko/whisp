@@ -113,7 +113,7 @@ struct DashboardView: View {
                         .frame(width: 18, height: 12)
                 } else {
                     Image(systemName: controller.state == .transcribing ? "waveform" : "mic.fill")
-                        .font(.geist(size: 15, weight: .semibold))
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
                 }
             }
@@ -136,7 +136,7 @@ struct DashboardView: View {
             }
         } label: {
             Image(systemName: themeIcon)
-                .font(.geist(size: 14))
+                .font(.title3)
                 .foregroundStyle(Theme.secondaryText)
                 .frame(width: 38, height: 38)
                 .background(Theme.cardBG, in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
@@ -247,10 +247,10 @@ struct DashboardView: View {
                             .font(.geist(size: 26, weight: .semibold)).kerning(-0.4)
                             .foregroundStyle(.white)
                         Text(item.subtitle)
-                            .font(.geist(size: 14)).foregroundStyle(.white.opacity(0.72))
+                            .font(.title3).foregroundStyle(.white.opacity(0.72))
                         HStack(spacing: 7) {
-                            Image(systemName: item.icon).font(.geist(size: 11, weight: .semibold))
-                            Text(item.cta).font(.geist(size: 13, weight: .semibold))
+                            Image(systemName: item.icon).font(.subheadline.weight(.semibold))
+                            Text(item.cta).font(.body.weight(.semibold))
                         }
                         .foregroundStyle(Color(Fluid.ink))
                         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -309,7 +309,7 @@ struct DashboardView: View {
             if !controller.liveText.isEmpty {
                 Text(controller.liveText)
                     .textSelection(.enabled)
-                    .font(.geist(size: 14))
+                    .font(.title3)
                     .foregroundStyle(Theme.primaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -327,10 +327,10 @@ struct DashboardView: View {
         switch outcome {
         case .inserted(let app):
             Label(app.map { "Inserted into \($0)" } ?? "Inserted", systemImage: "checkmark.circle.fill")
-                .font(.geist(size: 12, weight: .medium)).foregroundStyle(.green)
+                .font(.callout.weight(.medium)).foregroundStyle(.green)
         case .copiedToClipboard:
             Label("Copied — enable Accessibility to auto-insert", systemImage: "doc.on.clipboard")
-                .font(.geist(size: 12, weight: .medium)).foregroundStyle(.orange)
+                .font(.callout.weight(.medium)).foregroundStyle(.orange)
         }
     }
 
@@ -344,7 +344,7 @@ struct DashboardView: View {
         case .error(let m): (m, .orange)
         }
         return Label(LocalizedStringKey(text), systemImage: "circle.fill")
-            .font(.geist(size: 12, weight: .semibold))
+            .font(.callout.weight(.semibold))
             .foregroundStyle(color)
             .contentTransition(.opacity)
     }
@@ -355,7 +355,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Transcribe Files")
-                    .font(.geist(size: 18, weight: .semibold))
+                    .font(.title2.weight(.semibold))
                     .foregroundStyle(Theme.primaryText)
                 Spacer()
                 GlassPillButton(title: "Add File", systemImage: "plus") { pickFiles() }
@@ -364,14 +364,14 @@ struct DashboardView: View {
             // Compact dropzone — smaller, especially while jobs are listed below.
             HStack(spacing: 10) {
                 Image(systemName: "icloud.and.arrow.up")
-                    .font(.geist(size: 16))
+                    .font(.title2)
                     .foregroundStyle(dropTargeted ? Theme.accent : Color(Fluid.clay300))
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Drag and drop a file here")
-                        .font(.geist(size: 13, weight: .semibold))
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(Theme.primaryText)
                     Text("Audio (.mp3, .wav, .m4a…) and video (.mp4, .mov…)")
-                        .font(.geist(size: 11))
+                        .font(.subheadline)
                         .foregroundStyle(Theme.mutedText)
                 }
                 Spacer(minLength: 0)
@@ -415,28 +415,28 @@ struct DashboardView: View {
                     Button { openSavedTranscription(job) } label: {
                         HStack(spacing: 5) {
                             Text(job.url.lastPathComponent)
-                                .font(.geist(size: 13, weight: .medium)).lineLimit(1)
-                            Image(systemName: "arrow.up.forward").font(.geist(size: 10, weight: .semibold))
+                                .font(.body.weight(.medium)).lineLimit(1)
+                            Image(systemName: "arrow.up.forward").font(.caption.weight(.semibold))
                         }
                         .foregroundStyle(Theme.accent)
                     }
                     .buttonStyle(.plain).pointingCursor().help("Open transcription")
                 } else {
                     Text(job.url.lastPathComponent)
-                        .font(.geist(size: 13, weight: .medium))
+                        .font(.body.weight(.medium))
                         .lineLimit(1).foregroundStyle(Theme.primaryText)
                 }
                 Spacer()
                 jobBadge(job.state)
                 if isDone {
-                    Button { fileQueue.remove(job.id) } label: { Image(systemName: "xmark").font(.geist(size: 10)) }
+                    Button { fileQueue.remove(job.id) } label: { Image(systemName: "xmark").font(.caption) }
                         .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor().help("Dismiss")
                 }
             }
             if case .running(let progress) = job.state {
                 if job.mode == .speakers {
                     HStack {
-                        Text(job.stage).font(.geist(size: 11)).foregroundStyle(Theme.secondaryText)
+                        Text(job.stage).font(.subheadline).foregroundStyle(Theme.secondaryText)
                         Spacer()
                         Button("Отменить") { fileQueue.remove(job.id) }.buttonStyle(.plain)
                     }
@@ -449,12 +449,12 @@ struct DashboardView: View {
             }
             if case .failed(let error) = job.state {
                 HStack(alignment: .top, spacing: 8) {
-                    Text(error).font(.geist(size: 11)).foregroundStyle(.red.opacity(0.85)).lineLimit(2)
+                    Text(error).font(.subheadline).foregroundStyle(.red.opacity(0.85)).lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Retry") { fileQueue.retry(job.id) }
-                        .font(.geist(size: 11, weight: .medium)).foregroundStyle(Theme.accent)
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
                         .buttonStyle(.plain).pointingCursor()
-                    Button { fileQueue.remove(job.id) } label: { Image(systemName: "xmark").font(.geist(size: 10)) }
+                    Button { fileQueue.remove(job.id) } label: { Image(systemName: "xmark").font(.caption) }
                         .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
                 }
             }
@@ -473,10 +473,10 @@ struct DashboardView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text("Recent")
-                            .font(.geist(size: 18, weight: .semibold))
+                            .font(.title2.weight(.semibold))
                             .foregroundStyle(Theme.primaryText)
                         Image(systemName: "chevron.down")
-                            .font(.geist(size: 11, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.secondaryText)
                             .rotationEffect(.degrees(recentCollapsed ? -90 : 0))
                     }
@@ -489,8 +489,8 @@ struct DashboardView: View {
                     NotificationCenter.default.post(name: .whispOpenHistory, object: nil)
                 } label: {
                     HStack(spacing: 4) {
-                        Text("View all").font(.geist(size: 13, weight: .medium))
-                        Image(systemName: "arrow.right").font(.geist(size: 11, weight: .semibold))
+                        Text("View all").font(.body.weight(.medium))
+                        Image(systemName: "arrow.right").font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(Theme.accent)
                 }
@@ -501,7 +501,7 @@ struct DashboardView: View {
             if !recentCollapsed {
                 if transcriptions.isEmpty {
                     Text("No transcriptions yet — press \(hotkeyInline) and start talking.")
-                        .font(.geist(size: 14))
+                        .font(.title3)
                         .foregroundStyle(Theme.secondaryText)
                         .padding(.vertical, 8)
                 } else {
@@ -580,7 +580,7 @@ struct DashboardView: View {
     private var weekStreakRow: some View {
         VStack(alignment: .leading, spacing: 9) {
             Text("this week")
-                .font(.geist(size: 12))
+                .font(.callout)
                 .foregroundStyle(Theme.mutedText)
             HStack(spacing: 0) {
                 ForEach(weekDots) { dot in
@@ -595,13 +595,13 @@ struct DashboardView: View {
                                 .frame(width: 22, height: 22)
                             if dot.isUsed {
                                 Image(systemName: "checkmark")
-                                    .font(.geist(size: 9, weight: .bold))
+                                    .font(.caption.weight(.bold))
                                     .foregroundStyle(.white)
                             }
                         }
                         .opacity(dot.isFuture ? 0.4 : 1)
                         Text(dot.label)
-                            .font(.geistMono(size: 10, weight: dot.isToday ? .semibold : .regular))
+                            .font(.caption.weight(dot.isToday ? .semibold : .regular).monospacedDigit())
                             .foregroundStyle(dot.isToday ? Theme.primaryText : Theme.mutedText)
                     }
                     .frame(maxWidth: .infinity)
@@ -621,9 +621,9 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 7) {
                 Image(systemName: effectiveCloud ? "cloud.fill" : "cpu")
-                    .font(.geist(size: 13)).foregroundStyle(effectiveCloud ? .green : Theme.accent)
+                    .font(.body).foregroundStyle(effectiveCloud ? .green : Theme.accent)
                 Text("Enhancement")
-                    .font(.geist(size: 13, weight: .semibold)).foregroundStyle(Theme.primaryText)
+                    .font(.body.weight(.semibold)).foregroundStyle(Theme.primaryText)
                 Spacer()
                 Circle().fill(effectiveCloud ? .green : Theme.mutedText.opacity(0.5)).frame(width: 7, height: 7)
             }
@@ -637,16 +637,16 @@ struct DashboardView: View {
 
             if forceLocalEnhancement {
                 Text("On-device cleanup.")
-                    .font(.geist(size: 11)).foregroundStyle(Theme.mutedText)
+                    .font(.subheadline).foregroundStyle(Theme.mutedText)
             } else if cloudKeyConfigured {
                 Text("\(enhancementProvider.displayName) · connected")
-                    .font(.geist(size: 11)).foregroundStyle(Theme.secondaryText)
+                    .font(.subheadline).foregroundStyle(Theme.secondaryText)
             } else {
                 Button {
                     NotificationCenter.default.post(name: .whispOpenSettings, object: nil)
                 } label: {
                     Text("No key — add one in Settings → AI")
-                        .font(.geist(size: 11)).foregroundStyle(.orange)
+                        .font(.subheadline).foregroundStyle(.orange)
                 }
                 .buttonStyle(.plain).pointingCursor()
             }
@@ -658,7 +658,7 @@ struct DashboardView: View {
     private func enhancementTab(_ title: LocalizedStringKey, active: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.geist(size: 12, weight: .medium))
+                .font(.callout.weight(.medium))
                 .foregroundStyle(active ? Theme.primaryText : Theme.secondaryText)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
@@ -678,8 +678,8 @@ struct DashboardView: View {
     private var hotkeysCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 7) {
-                Image(systemName: "command").font(.geist(size: 12)).foregroundStyle(Theme.accent)
-                Text("Shortcuts").font(.geist(size: 13, weight: .semibold)).foregroundStyle(Theme.primaryText)
+                Image(systemName: "command").font(.callout).foregroundStyle(Theme.accent)
+                Text("Shortcuts").font(.body.weight(.semibold)).foregroundStyle(Theme.primaryText)
             }
             hotkeyHintRow("Dictate", caps: hotkeyKeycaps)
             hotkeyHintRow("Record meeting", caps: Self.keycaps(keyCode: conferenceHotkeyKeyCode, modifiers: conferenceHotkeyModifiers))
@@ -691,11 +691,11 @@ struct DashboardView: View {
 
     private func hotkeyHintRow(_ label: LocalizedStringKey, caps: [String]) -> some View {
         HStack(spacing: 8) {
-            Text(label).font(.geist(size: 12)).foregroundStyle(Theme.secondaryText)
+            Text(label).font(.callout).foregroundStyle(Theme.secondaryText)
             Spacer(minLength: 8)
             HStack(spacing: 4) {
                 ForEach(Array(caps.enumerated()), id: \.offset) { idx, cap in
-                    if idx > 0 { Text("+").font(.geist(size: 10)).foregroundStyle(Theme.mutedText) }
+                    if idx > 0 { Text("+").font(.caption).foregroundStyle(Theme.mutedText) }
                     HotkeyChip(label: cap)
                 }
             }
@@ -709,9 +709,9 @@ struct DashboardView: View {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Accessibility is off")
-                    .font(.geist(size: 14, weight: .semibold)).foregroundStyle(Theme.primaryText)
+                    .font(.title3.weight(.semibold)).foregroundStyle(Theme.primaryText)
                 Text("whisp can't insert text into other apps until you enable it.")
-                    .font(.geist(size: 12)).foregroundStyle(Theme.secondaryText)
+                    .font(.callout).foregroundStyle(Theme.secondaryText)
             }
             Spacer()
             Button("Open Settings") {
@@ -763,10 +763,10 @@ struct DashboardView: View {
 
     @ViewBuilder private func jobBadge(_ state: TranscriptionJob.State) -> some View {
         switch state {
-        case .queued:           Text("Queued").font(.geist(size: 11)).foregroundStyle(Theme.mutedText)
-        case .running(let p):   Text("\(Int(p * 100))%").font(.geistMono(size: 11)).foregroundStyle(Theme.accent)
-        case .done:             Label("Done", systemImage: "checkmark.circle.fill").font(.geist(size: 11)).foregroundStyle(.green)
-        case .failed:           Label("Failed", systemImage: "xmark.circle.fill").font(.geist(size: 11)).foregroundStyle(.red)
+        case .queued:           Text("Queued").font(.subheadline).foregroundStyle(Theme.mutedText)
+        case .running(let p):   Text("\(Int(p * 100))%").font(.subheadline.monospacedDigit()).foregroundStyle(Theme.accent)
+        case .done:             Label("Done", systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(.green)
+        case .failed:           Label("Failed", systemImage: "xmark.circle.fill").font(.subheadline).foregroundStyle(.red)
         }
     }
 }
@@ -790,19 +790,19 @@ private struct RecentRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             Text(date, format: .dateTime.hour().minute())
-                .font(.geistMono(size: 12))
+                .font(.callout.monospacedDigit())
                 .foregroundStyle(Theme.mutedText)
                 .frame(width: 62, alignment: .leading)
 
             Text(text)
-                .font(.geist(size: 14))
+                .font(.title3)
                 .foregroundStyle(Theme.primaryText)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             if hovering {
                 Button { copy() } label: {
-                    Image(systemName: "doc.on.doc").font(.geist(size: 11))
+                    Image(systemName: "doc.on.doc").font(.subheadline)
                 }
                 .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
                 .transition(.opacity)

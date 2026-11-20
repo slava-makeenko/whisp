@@ -52,7 +52,7 @@ struct OnboardingView: View {
             Text("Welcome to whisp")
                 .font(.geist(size: 36, weight: .semibold, design: .rounded)).foregroundStyle(Theme.primaryText)
             Text("Dictate anywhere, and record & transcribe meetings, audio and video — privately, on your Mac.")
-                .font(.geist(size: 17)).foregroundStyle(Theme.secondaryText)
+                .font(.title2).foregroundStyle(Theme.secondaryText)
                 .multilineTextAlignment(.center).frame(maxWidth: 440)
         }
     }
@@ -97,14 +97,14 @@ struct OnboardingView: View {
                 SidebarMock(highlight: highlight)
                 VStack(alignment: .leading, spacing: 12) {
                     Text(subtitle)
-                        .font(.geist(size: 14)).foregroundStyle(Theme.secondaryText)
+                        .font(.title3).foregroundStyle(Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                     VStack(alignment: .leading, spacing: 7) {
                         ForEach(bullets, id: \.self) { b in
                             HStack(alignment: .top, spacing: 8) {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .font(.geist(size: 12)).foregroundStyle(Theme.accent)
-                                Text(b).font(.geist(size: 13)).foregroundStyle(Theme.mutedText)
+                                    .font(.callout).foregroundStyle(Theme.accent)
+                                Text(b).font(.body).foregroundStyle(Theme.mutedText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -124,7 +124,7 @@ struct OnboardingView: View {
             }
             Text(title).font(.geist(size: 28, weight: .semibold, design: .rounded)).foregroundStyle(Theme.primaryText)
             if let subtitle {
-                Text(subtitle).font(.geist(size: 15)).foregroundStyle(Theme.secondaryText)
+                Text(subtitle).font(.title3).foregroundStyle(Theme.secondaryText)
                     .multilineTextAlignment(.center).frame(maxWidth: 440)
             }
         }
@@ -136,10 +136,10 @@ struct OnboardingView: View {
         HStack(spacing: 14) {
             Image(systemName: step.status == .granted ? "checkmark.circle.fill" : "circle")
                 .foregroundStyle(step.status == .granted ? Color.green : Theme.mutedText)
-                .font(.geist(size: 19, weight: .semibold))
+                .font(.title2.weight(.semibold))
             VStack(alignment: .leading, spacing: 2) {
-                Text(step.title).foregroundStyle(Theme.primaryText).font(.geist(size: 15, weight: .semibold))
-                Text(step.detail).foregroundStyle(Theme.secondaryText).font(.geist(size: 11))
+                Text(step.title).foregroundStyle(Theme.primaryText).font(.title3.weight(.semibold))
+                Text(step.detail).foregroundStyle(Theme.secondaryText).font(.subheadline)
             }
             Spacer()
             if step.status != .granted {
@@ -154,8 +154,8 @@ struct OnboardingView: View {
 
     private var micCheck: some View {
         HStack(spacing: 12) {
-            Image(systemName: "mic.fill").font(.geist(size: 14)).foregroundStyle(Theme.secondaryText)
-            Text("Mic check — say something").font(.geist(size: 12)).foregroundStyle(Theme.secondaryText)
+            Image(systemName: "mic.fill").font(.title3).foregroundStyle(Theme.secondaryText)
+            Text("Mic check — say something").font(.callout).foregroundStyle(Theme.secondaryText)
             Spacer()
             HStack(spacing: 3) {
                 ForEach(0..<14, id: \.self) { i in
@@ -213,16 +213,16 @@ private struct SidebarMock: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 7) {
                 Image("MenuBarIcon").resizable().renderingMode(.template).frame(width: 15, height: 15)
-                Text("whisp").font(.geist(size: 14, weight: .bold))
+                Text("whisp").font(.title3.weight(.bold))
             }
             .foregroundStyle(Theme.primaryText).padding(.horizontal, 8).padding(.bottom, 8).padding(.top, 4)
 
             ForEach(rows, id: \.title) { row in
                 let on = row.title == highlight
                 HStack(spacing: 9) {
-                    Image(systemName: row.symbol).font(.geist(size: 12))
+                    Image(systemName: row.symbol).font(.callout)
                         .foregroundStyle(on ? Theme.accent : Theme.secondaryText).frame(width: 16)
-                    Text(row.title).font(.geist(size: 12, weight: on ? .semibold : .regular))
+                    Text(row.title).font(.callout.weight(on ? .semibold : .regular))
                         .foregroundStyle(on ? Theme.primaryText : Theme.secondaryText)
                     Spacer(minLength: 0)
                 }

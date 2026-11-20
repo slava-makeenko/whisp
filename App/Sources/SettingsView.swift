@@ -176,7 +176,7 @@ struct SettingsView: View {
             CardCaption("System Default follows macOS — the active device is shown in the menu. Picking a specific device affects whisp only, not the system.")
 
             Text("CONFERENCE TRANSCRIPTION")
-                .font(.geist(size: 11, weight: .semibold)).foregroundStyle(Theme.secondaryText)
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.secondaryText)
                 .padding(.top, 6)
             SettingsGroup {
                 ForEach(Array(ConferenceMode.allCases.enumerated()), id: \.element.id) { index, mode in
@@ -184,12 +184,12 @@ struct SettingsView: View {
                     Button { conferenceMode = mode.rawValue } label: {
                         HStack(alignment: .top, spacing: 12) {
                             Image(systemName: conferenceMode == mode.rawValue ? "largecircle.fill.circle" : "circle")
-                                .font(.geist(size: 15))
+                                .font(.title3)
                                 .foregroundStyle(conferenceMode == mode.rawValue ? Theme.accent : Theme.secondaryText)
                                 .padding(.top, 1)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(mode.title).font(.geist(size: 15, weight: .semibold)).foregroundStyle(Theme.primaryText)
-                                Text(mode.hint).font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
+                                Text(mode.title).font(.title3.weight(.semibold)).foregroundStyle(Theme.primaryText)
+                                Text(mode.hint).font(.body).foregroundStyle(Theme.secondaryText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 0)
@@ -281,7 +281,7 @@ struct SettingsView: View {
                             updater.checkForUpdates()
                         } label: {
                             Text("Check for Updates…")
-                                .font(.geist(size: 12, weight: .semibold))
+                                .font(.callout.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .background(Theme.accent, in: Capsule())
@@ -293,7 +293,7 @@ struct SettingsView: View {
 
                         if let message = updater.status.settingsMessage {
                             Text(message)
-                                .font(.geist(size: 10))
+                                .font(.caption.monospacedDigit())
                                 .foregroundStyle(Theme.secondaryText)
                                 .multilineTextAlignment(.trailing)
                                 .frame(maxWidth: 220, alignment: .trailing)
@@ -314,7 +314,7 @@ struct SettingsView: View {
         } label: {
             HStack(spacing: 4) {
                 Text(DictationLanguage.summary(dictationLanguages)).foregroundStyle(Theme.primaryText)
-                Image(systemName: "chevron.up.chevron.down").font(.geist(size: 9)).foregroundStyle(Theme.secondaryText)
+                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(Theme.secondaryText)
             }
         }
         .menuStyle(.borderlessButton).fixedSize()
@@ -379,10 +379,10 @@ struct SettingsView: View {
                     : "Local — whisp cleans up dictation on-device. Add a cloud key below for smarter formatting.") {
                     if cloudActive {
                         Label("Active", systemImage: "checkmark.circle.fill")
-                            .font(.geist(size: 13, weight: .medium)).foregroundStyle(.green)
+                            .font(.body.weight(.medium)).foregroundStyle(.green)
                     } else {
                         Label("Local", systemImage: "checkmark.shield.fill")
-                            .font(.geist(size: 13, weight: .medium)).foregroundStyle(Theme.secondaryText)
+                            .font(.body.weight(.medium)).foregroundStyle(Theme.secondaryText)
                     }
                 }
                 if !cloudActive {
@@ -418,7 +418,7 @@ struct SettingsView: View {
                             ProgressView().controlSize(.small)
                         } else if testMessage != nil {
                             Image(systemName: testOK ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                .font(.geist(size: 16))
+                                .font(.title2)
                                 .foregroundStyle(testOK ? .green : .red)
                         }
                     }
@@ -471,16 +471,16 @@ struct SettingsView: View {
             SettingsGroup {
                 if entries.isEmpty {
                     Text("No terms yet — add one below to auto-replace it in transcriptions.")
-                        .font(.geist(size: 14)).foregroundStyle(Theme.secondaryText)
+                        .font(.title3).foregroundStyle(Theme.secondaryText)
                         .padding(.vertical, 14).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 ForEach(entries) { entry in
                     HStack(spacing: 10) {
                         Text(entry.term).foregroundStyle(Theme.primaryText)
-                        Image(systemName: "arrow.right").font(.geist(size: 11)).foregroundStyle(Theme.secondaryText)
+                        Image(systemName: "arrow.right").font(.subheadline).foregroundStyle(Theme.secondaryText)
                         Text(entry.replacement.isEmpty ? "—" : entry.replacement).foregroundStyle(Theme.secondaryText)
                         Spacer()
-                        Button { deleteEntry(entry) } label: { Image(systemName: "trash").font(.geist(size: 12)) }
+                        Button { deleteEntry(entry) } label: { Image(systemName: "trash").font(.callout) }
                             .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
                     }
                     .padding(.vertical, 12)
@@ -638,9 +638,9 @@ private struct SettingsCategoryTab: View {
             VStack(spacing: 3) {
                 HStack(spacing: 5) {
                     Image(systemName: cat.symbol)
-                        .font(.geist(size: 12, weight: selected ? .semibold : .regular))
+                        .font(.callout.weight(selected ? .semibold : .regular))
                     Text(cat.title)
-                        .font(.geist(size: 13, weight: selected ? .semibold : .regular))
+                        .font(.body.weight(selected ? .semibold : .regular))
                 }
                 .foregroundStyle(
                     selected ? Theme.primaryText
@@ -685,9 +685,9 @@ private struct SettingRow<Control: View>: View {
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.geist(size: 15, weight: .semibold)).foregroundStyle(Theme.primaryText)
+                Text(title).font(.title3.weight(.semibold)).foregroundStyle(Theme.primaryText)
                 if let description {
-                    Text(description).font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
+                    Text(description).font(.body).foregroundStyle(Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -746,7 +746,7 @@ private struct WisprToggleStyle: ToggleStyle {
 private struct WisprButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.geist(size: 14, weight: .medium))
+            .font(.title3.weight(.medium))
             .foregroundStyle(Theme.primaryText)
             .padding(.horizontal, 16).padding(.vertical, 8)
             .background(Theme.groupBG, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -771,7 +771,7 @@ private struct WispValueMenu<Value: Hashable>: View {
             HStack(spacing: 4) {
                 Text(LocalizedStringKey(options.first { $0.value == selection }?.label ?? ""))
                     .foregroundStyle(Theme.primaryText)
-                Image(systemName: "chevron.up.chevron.down").font(.geist(size: 9)).foregroundStyle(Theme.secondaryText)
+                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(Theme.secondaryText)
             }
         }
         .menuStyle(.borderlessButton).fixedSize()

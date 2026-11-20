@@ -167,7 +167,7 @@ struct NotchPillView: View {
                     .foregroundStyle(micMuted ? Color.red : .white)
             }
             if reduceMotion {
-                Image(systemName: "mic.fill").font(.geist(size: 13, weight: .semibold)).foregroundStyle(.white)
+                Image(systemName: "mic.fill").font(.body.weight(.semibold)).foregroundStyle(.white)
             } else {
                 EqualizerBars(time: now.timeIntervalSinceReferenceDate, level: level)
                     .frame(width: mode == .conference ? 46 : 62, height: 18)

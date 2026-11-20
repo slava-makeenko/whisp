@@ -90,13 +90,13 @@ private struct HistoryEntryRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.text).lineLimit(3).foregroundStyle(Theme.primaryText)
                 Text(item.createdAt, format: .dateTime.day().month().hour().minute())
-                    .font(.geist(size: 11)).foregroundStyle(Theme.secondaryText)
+                    .font(.subheadline.monospacedDigit()).foregroundStyle(Theme.secondaryText)
             }
             Spacer()
             if hovering {
-                Button { copy() } label: { Image(systemName: "doc.on.doc").font(.geist(size: 12)) }
+                Button { copy() } label: { Image(systemName: "doc.on.doc").font(.callout) }
                     .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
-                Button(action: onDelete) { Image(systemName: "trash").font(.geist(size: 12)) }
+                Button(action: onDelete) { Image(systemName: "trash").font(.callout) }
                     .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
             }
         }

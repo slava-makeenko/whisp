@@ -32,9 +32,9 @@ struct ConferencesView: View {
                 if conferences.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("No conference recordings yet.")
-                            .font(.geist(size: 13, weight: .semibold)).foregroundStyle(Theme.primaryText)
+                            .font(.body.weight(.semibold)).foregroundStyle(Theme.primaryText)
                         Text("Press your Conference hotkey (set in Settings → General) to record a meeting — your mic + the system audio. The first time, macOS asks for Audio Recording permission.")
-                            .font(.geist(size: 12)).foregroundStyle(Theme.secondaryText)
+                            .font(.callout).foregroundStyle(Theme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Open Privacy Settings") { Self.openPrivacySettings() }
                             .pointingCursor()
@@ -58,7 +58,7 @@ struct ConferencesView: View {
             ConferenceDetail(conference: conf) { delete(conf) }
         } else {
             Text("Select a conference")
-                .font(.geist(size: 14)).foregroundStyle(Theme.secondaryText)
+                .font(.title3).foregroundStyle(Theme.secondaryText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -86,9 +86,9 @@ private struct ConferenceRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(conference.title.isEmpty ? "Conference" : conference.title)
-                .font(.geist(size: 13, weight: .semibold)).foregroundStyle(Theme.primaryText).lineLimit(1)
+                .font(.body.weight(.semibold)).foregroundStyle(Theme.primaryText).lineLimit(1)
             Text(conference.transcript.isEmpty ? "Transcribing…" : conference.transcript)
-                .font(.geist(size: 12)).foregroundStyle(Theme.secondaryText).lineLimit(2)
+                .font(.callout).foregroundStyle(Theme.secondaryText).lineLimit(2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
@@ -135,14 +135,14 @@ private struct ConferenceDetail: View {
                                     .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous)
                                         .stroke(Theme.accent, lineWidth: 1.5))
                                 Button(action: commitTitle) {
-                                    Image(systemName: "checkmark.circle.fill").font(.geist(size: 17)).foregroundStyle(Theme.accent)
+                                    Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(Theme.accent)
                                 }
                                 .buttonStyle(.plain).pointingCursor().help("Done")
                             } else {
                                 Text(conference.title.isEmpty ? "Conference" : conference.title)
                                     .font(.geist(size: 20, weight: .semibold)).foregroundStyle(Theme.primaryText)
                                 Button { isEditingTitle = true } label: {
-                                    Image(systemName: "pencil").font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
+                                    Image(systemName: "pencil").font(.body).foregroundStyle(Theme.secondaryText)
                                 }
                                 .buttonStyle(.plain).pointingCursor().help("Rename")
                             }
@@ -151,18 +151,18 @@ private struct ConferenceDetail: View {
                             Text(conference.createdAt, format: .dateTime.day().month().year().hour().minute())
                             if conference.durationMs > 0 { Text("·"); Text(durationText) }
                         }
-                        .font(.geist(size: 12)).foregroundStyle(Theme.secondaryText)
+                        .font(.callout.monospacedDigit()).foregroundStyle(Theme.secondaryText)
                     }
                     Spacer()
                     if !conference.transcript.isEmpty {
-                        Button(action: copyTranscript) { Image(systemName: "doc.on.doc").font(.geist(size: 13)) }
+                        Button(action: copyTranscript) { Image(systemName: "doc.on.doc").font(.body) }
                             .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
                             .help("Copy transcript")
-                        Button(action: saveTranscript) { Image(systemName: "square.and.arrow.down").font(.geist(size: 13)) }
+                        Button(action: saveTranscript) { Image(systemName: "square.and.arrow.down").font(.body) }
                             .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
                             .help("Save transcript as Markdown or plain text")
                     }
-                    Button(action: onDelete) { Image(systemName: "trash").font(.geist(size: 13)) }
+                    Button(action: onDelete) { Image(systemName: "trash").font(.body) }
                         .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
                         .disabled(isCleaningEcho)
                         .help("Delete")
@@ -199,13 +199,13 @@ private struct ConferenceDetail: View {
                             .pointingCursor()
 
                             Text("Audio only · transcript stays unchanged · original is kept")
-                                .font(.geist(size: 11))
+                                .font(.subheadline)
                                 .foregroundStyle(Theme.secondaryText)
                         }
 
                         if let echoCleaningError {
                             Text(echoCleaningError)
-                                .font(.geist(size: 11))
+                                .font(.subheadline)
                                 .foregroundStyle(.red)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -215,7 +215,7 @@ private struct ConferenceDetail: View {
                 if conference.transcript.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("Transcribing…").font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
+                        Text("Transcribing…").font(.body).foregroundStyle(Theme.secondaryText)
                     }
                 } else {
                     speakersSection
@@ -241,19 +241,19 @@ private struct ConferenceDetail: View {
             if isRenamingSpeakers {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        Image(systemName: "person.crop.circle").font(.geist(size: 13)).foregroundStyle(Theme.accent)
-                        Text("Speakers").font(.geist(size: 14, weight: .semibold)).foregroundStyle(Theme.primaryText)
+                        Image(systemName: "person.crop.circle").font(.body).foregroundStyle(Theme.accent)
+                        Text("Speakers").font(.title3.weight(.semibold)).foregroundStyle(Theme.primaryText)
                         Spacer()
                         Button("Done", action: commitSpeakerNames)
-                            .font(.geist(size: 12, weight: .medium)).foregroundStyle(Theme.accent)
+                            .font(.callout.weight(.medium)).foregroundStyle(Theme.accent)
                             .buttonStyle(.plain).pointingCursor()
                     }
                     ForEach(labels, id: \.self) { label in
                         HStack(spacing: 10) {
-                            Text(label).font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
+                            Text(label).font(.body).foregroundStyle(Theme.secondaryText)
                                 .frame(width: 110, alignment: .leading)
                             TextField("Name", text: nameBinding(for: label))
-                                .textFieldStyle(.plain).font(.geist(size: 13)).foregroundStyle(Theme.primaryText)
+                                .textFieldStyle(.plain).font(.body).foregroundStyle(Theme.primaryText)
                                 .padding(.horizontal, 8).padding(.vertical, 5)
                                 .background(Theme.windowBG, in: RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous).stroke(Theme.hairline))
@@ -272,7 +272,7 @@ private struct ConferenceDetail: View {
                     withAnimation(.easeOut(duration: 0.15)) { isRenamingSpeakers = true }
                 } label: {
                     Label("Rename speakers", systemImage: "person.crop.circle")
-                        .font(.geist(size: 12, weight: .medium)).foregroundStyle(Theme.accent)
+                        .font(.callout.weight(.medium)).foregroundStyle(Theme.accent)
                 }
                 .buttonStyle(.plain).pointingCursor()
             }
@@ -428,16 +428,16 @@ private struct DiarizedTranscript: View {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 if let turn = Self.parse(line) {
                     (Text((names[turn.speaker] ?? turn.speaker) + "  ")
-                        .font(.geist(size: 14, weight: .semibold))
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(speakerColor(turn.speaker))   // colour by original label (stable)
                      + Text(turn.text)
-                        .font(.geist(size: 14))
+                        .font(.title3)
                         .foregroundStyle(Theme.primaryText))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     Text(line)
-                        .font(.geist(size: 13))
+                        .font(.body)
                         .foregroundStyle(Theme.secondaryText)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -488,7 +488,7 @@ private struct ConferenceAudioPlayer: View {
             .tint(Theme.accent)
 
             Text("\(fmt(current)) / \(fmt(duration))")
-                .font(.geistMono(size: 11)).foregroundStyle(Theme.secondaryText)
+                .font(.subheadline).foregroundStyle(Theme.secondaryText)
                 .monospacedDigit()
         }
         .padding(12)

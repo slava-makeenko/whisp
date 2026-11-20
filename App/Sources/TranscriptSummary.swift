@@ -113,33 +113,33 @@ struct TranscriptSummaryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "sparkles").font(.geist(size: 13)).foregroundStyle(Theme.accent)
-                Text("Summary").font(.geist(size: 14, weight: .semibold)).foregroundStyle(Theme.primaryText)
+                Image(systemName: "sparkles").font(.body).foregroundStyle(Theme.accent)
+                Text("Summary").font(.title3.weight(.semibold)).foregroundStyle(Theme.primaryText)
                 Spacer()
                 if running {
                     if !progressText.isEmpty {
-                        Text(progressText).font(.geist(size: 11)).foregroundStyle(Theme.secondaryText)
+                        Text(progressText).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.secondaryText)
                     }
                     ProgressView().controlSize(.small)
                 } else {
                     Button(summary.isEmpty ? "Summarize" : "Regenerate") { Task { await run() } }
-                        .font(.geist(size: 12, weight: .medium)).foregroundStyle(Theme.accent)
+                        .font(.callout.weight(.medium)).foregroundStyle(Theme.accent)
                         .buttonStyle(.plain).pointingCursor()
                         .disabled(transcript.isEmpty)
                 }
             }
 
             if let error {
-                Text(error).font(.geist(size: 12)).foregroundStyle(.orange)
+                Text(error).font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             } else if !summary.isEmpty {
                 Text(LocalizedStringKey(summary))   // renders the model's **markdown** emphasis
-                    .font(.geist(size: 13)).foregroundStyle(Theme.primaryText)
+                    .font(.body).foregroundStyle(Theme.primaryText)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if !running {
                 Text("Generate a TL;DR, key points, decisions and action items from the transcript.")
-                    .font(.geist(size: 12)).foregroundStyle(Theme.mutedText)
+                    .font(.callout).foregroundStyle(Theme.mutedText)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -64,7 +64,7 @@ struct MiniRecorderView: View {
 
             Text(label)
                 .lineLimit(1)
-                .font(.geist(size: 16))
+                .font(.title2)
                 .foregroundStyle(.primary)
         }
         .padding(.horizontal, 18)

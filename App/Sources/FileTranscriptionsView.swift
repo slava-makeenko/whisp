@@ -33,7 +33,7 @@ struct FileTranscriptionsView: View {
                 ScreenHeader("Files").padding(.bottom, 6)
                 if files.isEmpty {
                     Text("No file transcriptions yet.\nDrop audio or video on Home to transcribe it.")
-                        .font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
+                        .font(.body).foregroundStyle(Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     ForEach(files) { file in
@@ -54,7 +54,7 @@ struct FileTranscriptionsView: View {
             FileDetail(file: file) { delete(file) }.id(file.id)
         } else {
             Text("Select a transcription")
-                .font(.geist(size: 14)).foregroundStyle(Theme.secondaryText)
+                .font(.title3).foregroundStyle(Theme.secondaryText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -75,9 +75,9 @@ private struct FileRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(file.title.isEmpty ? file.originalName : file.title)
-                .font(.geist(size: 13, weight: .semibold)).foregroundStyle(Theme.primaryText).lineLimit(1)
+                .font(.body.weight(.semibold)).foregroundStyle(Theme.primaryText).lineLimit(1)
             Text(file.transcript)
-                .font(.geist(size: 12)).foregroundStyle(Theme.secondaryText).lineLimit(2)
+                .font(.callout).foregroundStyle(Theme.secondaryText).lineLimit(2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
@@ -107,22 +107,22 @@ private struct FileDetail: View {
                 attachedFile
                 if reprocessingQueued {
                     Text("Добавлено в очередь. Прогресс — на Home; результат появится отдельной записью в Files.")
-                        .font(.geist(size: 12)).foregroundStyle(Theme.secondaryText)
+                        .font(.callout).foregroundStyle(Theme.secondaryText)
                 }
                 if let player { FileAudioPlayer(player: player).frame(height: 160) }
                 if file.fileURL == nil {
                     Text("Оригинал удалён: воспроизведение и повторная обработка недоступны.")
-                        .font(.geist(size: 12)).foregroundStyle(Theme.secondaryText)
+                        .font(.callout).foregroundStyle(Theme.secondaryText)
                 }
                 if file.transcript.isEmpty {
-                    Text("No transcript.").font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
+                    Text("No transcript.").font(.body).foregroundStyle(Theme.secondaryText)
                 } else {
                     TranscriptSummaryView(transcript: file.transcript, summary: $file.summary) {
                         try? modelContext.save()
                     }
                     if turns.isEmpty {
                         Text(file.transcript).textSelection(.enabled)
-                            .font(.geist(size: 14)).foregroundStyle(Theme.primaryText)
+                            .font(.title3).foregroundStyle(Theme.primaryText)
                     } else {
                         ForEach(Array(turns.enumerated()), id: \.offset) { _, turn in
                             VStack(alignment: .leading, spacing: 6) {
@@ -137,7 +137,7 @@ private struct FileDetail: View {
                                         speakerName = (try? file.speakerDisplayName(turn.speakerID)) ?? ""
                                     }.buttonStyle(.plain).help("Переименовать спикера")
                                 }
-                                Text(turn.text).textSelection(.enabled).font(.geist(size: 14))
+                                Text(turn.text).textSelection(.enabled).font(.title3)
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
                         }
                     }
@@ -184,29 +184,29 @@ private struct FileDetail: View {
                             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous)
                                 .stroke(Theme.accent, lineWidth: 1.5))
                         Button(action: commitTitle) {
-                            Image(systemName: "checkmark.circle.fill").font(.geist(size: 17)).foregroundStyle(Theme.accent)
+                            Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(Theme.accent)
                         }
                         .buttonStyle(.plain).pointingCursor().help("Done")
                     } else {
                         Text(file.title.isEmpty ? file.originalName : file.title)
                             .font(.geist(size: 20, weight: .semibold)).foregroundStyle(Theme.primaryText)
                         Button { isEditingTitle = true } label: {
-                            Image(systemName: "pencil").font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
+                            Image(systemName: "pencil").font(.body).foregroundStyle(Theme.secondaryText)
                         }
                         .buttonStyle(.plain).pointingCursor().help("Rename")
                     }
                 }
                 Text(file.createdAt, format: .dateTime.day().month().year().hour().minute())
-                    .font(.geist(size: 12)).foregroundStyle(Theme.secondaryText)
+                    .font(.callout.monospacedDigit()).foregroundStyle(Theme.secondaryText)
             }
             Spacer()
             if !file.transcript.isEmpty {
                 Button("Экспорт") { exportTranscript() }.buttonStyle(.plain)
-                Button(action: copyTranscript) { Image(systemName: "doc.on.doc").font(.geist(size: 13)) }
+                Button(action: copyTranscript) { Image(systemName: "doc.on.doc").font(.body) }
                     .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
                     .help("Copy transcript")
             }
-            Button(action: onDelete) { Image(systemName: "trash").font(.geist(size: 13)) }
+            Button(action: onDelete) { Image(systemName: "trash").font(.body) }
                 .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
                 .help("Delete transcription")
         }
@@ -217,8 +217,8 @@ private struct FileDetail: View {
     @ViewBuilder private var attachedFile: some View {
         if let url = file.fileURL, FileManager.default.fileExists(atPath: url.path) {
             HStack(spacing: 10) {
-                Image(systemName: "paperclip").font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
-                Text(file.originalName).font(.geist(size: 13)).foregroundStyle(Theme.primaryText).lineLimit(1)
+                Image(systemName: "paperclip").font(.body).foregroundStyle(Theme.secondaryText)
+                Text(file.originalName).font(.body).foregroundStyle(Theme.primaryText).lineLimit(1)
                 Spacer()
                 Button("Разделить по спикерам") {
                     fileQueue.enqueue([url], mode: .speakers)
@@ -226,10 +226,10 @@ private struct FileDetail: View {
 
                 }.disabled(reprocessingQueued).help("Создать отдельную расшифровку, сохранив текущую запись и оригинал")
                 Button("Open") { NSWorkspace.shared.open(url) }
-                    .buttonStyle(.plain).font(.geist(size: 12, weight: .medium)).foregroundStyle(Theme.accent).pointingCursor()
+                    .buttonStyle(.plain).font(.callout.weight(.medium)).foregroundStyle(Theme.accent).pointingCursor()
                 Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                    .buttonStyle(.plain).font(.geist(size: 12, weight: .medium)).foregroundStyle(Theme.secondaryText).pointingCursor()
-                Button { removeFile(url) } label: { Image(systemName: "xmark.circle").font(.geist(size: 13)) }
+                    .buttonStyle(.plain).font(.callout.weight(.medium)).foregroundStyle(Theme.secondaryText).pointingCursor()
+                Button { removeFile(url) } label: { Image(systemName: "xmark.circle").font(.body) }
                     .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor().help("Remove attached file")
             }
             .padding(12)
@@ -237,7 +237,7 @@ private struct FileDetail: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous).stroke(Theme.hairline))
         } else if !file.storedFileName.isEmpty {
             // Stored name set but file missing on disk.
-            Text("Attached file unavailable.").font(.geist(size: 12)).foregroundStyle(Theme.mutedText)
+            Text("Attached file unavailable.").font(.callout).foregroundStyle(Theme.mutedText)
         }
     }
 
