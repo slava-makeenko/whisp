@@ -279,16 +279,32 @@ struct WhispApp: App {
         Window("whisp", id: "main") {
             mainRoot
         }
-        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updaterController.checkForUpdates() }
                     .disabled(!updaterController.canCheckForUpdates)
             }
-            CommandGroup(replacing: .appSettings) {
-                OpenSettingsButton()
+            CommandGroup(replacing: .help) {
+                OpenHelpButton()
             }
         }
+
+        Settings {
+            SettingsRootView()
+                .environmentObject(updaterController)
+                .environment(\.locale, appLocale)
+                .modelContainer(container)
+                .tint(Theme.accent)
+                .preferredColorScheme(preferredScheme)
+        }
+
+        Window("whisp Help", id: "help") {
+            HelpView()
+                .environment(\.locale, appLocale)
+                .tint(Theme.accent)
+                .preferredColorScheme(preferredScheme)
+        }
+        .defaultSize(width: 720, height: 560)
 
         MenuBarExtra("whisp", image: "MenuBarIcon") {
             MenuBarContent()
@@ -412,15 +428,23 @@ struct WhispApp: App {
     }
 }
 
-/// The app-menu "Settings…" item (⌘,) — brings the main window forward.
-private struct OpenSettingsButton: View {
+private struct SettingsRootView: View {
+    @AppStorage(ThemePalette.storageKey) private var themePalette = ThemePalette.default.rawValue
+
     var body: some View {
-        Button("Settings…") {
-            NSApp.activate(ignoringOtherApps: true)
-            NSApp.windows.first { $0.identifier?.rawValue == "main" }?.makeKeyAndOrderFront(nil)
-            NotificationCenter.default.post(name: .whispOpenSettings, object: nil)
+        SettingsView()
+            .id(themePalette)
+            .frame(width: 720, height: 560)
+    }
+}
+
+private struct OpenHelpButton: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("whisp Help") {
+            openWindow(id: "help")
         }
-        .keyboardShortcut(",", modifiers: .command)
     }
 }
 
@@ -469,6 +493,7 @@ private struct MenuBarContent: View {
             }
         }
         Divider()
+        SettingsLink()
         Button("Quit whisp") { NSApplication.shared.terminate(nil) }
             .keyboardShortcut("q")
     }

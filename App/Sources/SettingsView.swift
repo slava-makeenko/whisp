@@ -14,6 +14,7 @@ struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var updater: UpdaterController
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openWindow) private var openWindow
     @Query(sort: \DictionaryEntry.term) private var entries: [DictionaryEntry]
     @State private var newTerm = ""
     @State private var newReplacement = ""
@@ -408,6 +409,7 @@ struct SettingsView: View {
                         SecureField("\(enhancementProvider.displayName) key", text: $apiKey)
                             .onChange(of: apiKey) { _, value in
                                 try? keychain.set(value.isEmpty ? nil : value, for: enhancementProvider.secretKey)
+                                NotificationCenter.default.post(name: .whispCloudKeyChanged, object: nil)
                                 testMessage = nil; testOK = false   // stale result no longer applies
                             }
                             .wispField().frame(width: 190)
@@ -500,7 +502,11 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 22) {
             SettingsGroup {
                 SettingRow("Welcome guide", description: "Replay the onboarding — permissions, mic check, and a tour of the features.") {
-                    Button("Show again") { didOnboard = false }.buttonStyle(WisprButtonStyle())
+                    Button("Show again") {
+                        openWindow(id: "main")
+                        NSApp.activate(ignoringOtherApps: true)
+                        didOnboard = false
+                    }.buttonStyle(WisprButtonStyle())
                 }
             }
             SettingsGroup {

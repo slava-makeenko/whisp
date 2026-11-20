@@ -72,6 +72,10 @@ struct DashboardView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.windowBG)
         .onAppear { refreshCloudKey() }
+        .onChange(of: enhancementProviderID) { _, _ in refreshCloudKey() }
+        .onReceive(NotificationCenter.default.publisher(for: .whispCloudKeyChanged)) { _ in
+            refreshCloudKey()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             axTrusted = AXIsProcessTrusted()
             refreshCloudKey()
@@ -170,7 +174,7 @@ struct DashboardView: View {
     private var enhancementProvider: EnhancementProvider { EnhancementProvider(rawValue: enhancementProviderID) ?? .openAI }
 
     /// Whether the active enhancement provider has an API key — drives the dashboard "Local vs Cloud"
-    /// status. Refreshed on appear and on app activation (e.g. returning from Settings).
+    /// status. Refreshed on appear, app activation, and key/provider changes.
     private func refreshCloudKey() {
         let key = (try? KeychainSecretStore().get(enhancementProvider.secretKey)) ?? nil
         cloudKeyConfigured = !(key ?? "").isEmpty

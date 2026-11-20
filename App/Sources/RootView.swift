@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import WhispCore
 
 struct RootView: View {
@@ -7,12 +6,11 @@ struct RootView: View {
         case dashboard  = "Home"
         case history    = "History"
         case files      = "Files"
-        case conference = "Conference"
+        case conference = "Meetings"
         case powerMode  = "Power Mode"
-        case settings   = "Settings"
-        case help       = "Help"
 
         var id: String { rawValue }
+        var title: String { rawValue }
         var symbol: String {
             switch self {
             case .dashboard:  "house"
@@ -20,18 +18,18 @@ struct RootView: View {
             case .files:      "doc.text"
             case .conference: "person.2.wave.2"
             case .powerMode:  "bolt"
-            case .settings:   "gearshape"
-            case .help:       "questionmark.circle"
             }
         }
     }
 
-    @State private var selection: Section = .dashboard
+    @State private var selection: Section? = .dashboard
+    @Environment(DictationController.self) private var controller
+    @Environment(\.openSettings) private var openSettings
     @EnvironmentObject private var updater: UpdaterController
     @AppStorage(ThemePalette.storageKey) private var themePalette = ThemePalette.default.rawValue
     @AppStorage("colorScheme") private var colorSchemeRaw = "system"
-    @AppStorage("didVisitHelp") private var didVisitHelp = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var selectedSection: Section { selection ?? .dashboard }
 
     private var preferredScheme: ColorScheme? {
         switch colorSchemeRaw {
@@ -41,34 +39,30 @@ struct RootView: View {
         }
     }
 
-    private var appVersion: String {
-        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-        return "whisp \(v)"
-    }
-
     var body: some View {
         NavigationSplitView {
             sidebar
                 .navigationSplitViewColumnWidth(min: 210, ideal: 224, max: 280)
         } detail: {
-            // Cross-fade (+ a slight rise) between sections instead of an instant swap.
-            ZStack {
-                detail
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Theme.windowBG)
-                    .id(selection)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
-            }
-            .animation(.easeOut(duration: 0.2), value: selection)
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.windowBG)
+                .navigationTitle(LocalizedStringKey(selectedSection.title))
         }
-        .navigationSplitViewStyle(.balanced)
-        .ignoresSafeArea(.all, edges: .top)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: controller.toggle) {
+                    Label(LocalizedStringKey(controller.state == .recording ? "Stop" : "Dictate"),
+                          systemImage: controller.state == .recording ? "stop.fill" : "mic.fill")
+                }
+                .buttonStyle(.glassProminent)
+            }
+        }
         .tint(Theme.accent)
         .preferredColorScheme(preferredScheme)
-        .wispWindowChrome()
         .id(themePalette)
         .onReceive(NotificationCenter.default.publisher(for: .whispOpenSettings)) { _ in
-            selection = .settings
+            openSettings()
         }
         .onReceive(NotificationCenter.default.publisher(for: .whispOpenHistory)) { _ in
             selection = .history
@@ -82,65 +76,42 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .whispOpenConference)) { _ in
             selection = .conference
         }
-        .overlay(alignment: .bottomTrailing) {
-            Text(appVersion)
-                .font(.subheadline)
-                .foregroundStyle(Theme.secondaryText.opacity(0.6))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-        }
     }
 
     // MARK: - Sidebar
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                Image("MenuBarIcon")
-                    .resizable().renderingMode(.template).frame(width: 19, height: 19)
-                    .foregroundStyle(Theme.primaryText)
-                Text("whisp")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(Theme.primaryText)
+        List(selection: $selection) {
+            SwiftUI.Section("Library") {
+                ForEach([Section.dashboard, .history, .files, .conference]) { section in
+                    Label(LocalizedStringKey(section.title), systemImage: section.symbol)
+                        .tag(section)
+                }
             }
-            .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 16)
-
-            ForEach([Section.dashboard, .history, .files, .conference, .powerMode]) { section in
-                SidebarRow(title: section.rawValue, symbol: section.symbol,
-                           selected: selection == section) { selection = section }
+            SwiftUI.Section("Setup") {
+                Label(LocalizedStringKey(Section.powerMode.title), systemImage: Section.powerMode.symbol)
+                    .tag(Section.powerMode)
             }
-
-            Spacer()
-
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) {
             UpdateSidebarCard(status: updater.status) {
                 updater.installUpdate()
             }
-            .padding(.bottom, 8)
-
-            SidebarRow(title: "Settings", symbol: "gearshape",
-                       selected: selection == .settings) { selection = .settings }
-            SidebarRow(title: "Help", symbol: "questionmark.circle",
-                       selected: selection == .help, badge: !didVisitHelp) {
-                selection = .help
-                didVisitHelp = true
-            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Theme.windowBG)
     }
 
     // MARK: - Detail
 
     @ViewBuilder private var detail: some View {
-        switch selection {
+        switch selectedSection {
         case .dashboard:  DashboardView()
         case .history:    HistoryView()
         case .files:      FileTranscriptionsView()
         case .conference: ConferencesView()
         case .powerMode:  PowerModeView()
-        case .settings:   SettingsView()
-        case .help:       HelpView()
         }
     }
 }
@@ -205,42 +176,5 @@ private struct UpdateSidebarCard: View {
         case .installing: "gearshape.2.fill"
         default: "sparkles"
         }
-    }
-}
-
-// MARK: - Sidebar row
-
-private struct SidebarRow: View {
-    let title: String
-    let symbol: String
-    let selected: Bool
-    var badge: Bool = false
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 11) {
-                Image(systemName: symbol)
-                    .font(.title3)
-                    .foregroundStyle(selected ? Theme.accent : Theme.secondaryText)
-                    .frame(width: 20)
-                Text(LocalizedStringKey(title))
-                    .font(.title3.weight(selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? Theme.primaryText : Theme.secondaryText)
-                Spacer(minLength: 0)
-                if badge {
-                    Circle().fill(Theme.accent).frame(width: 7, height: 7)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                selected ? Theme.selection : (hovering ? Theme.selection.opacity(0.5) : .clear),
-                in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0; if $0 { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() } }
     }
 }

@@ -381,26 +381,3 @@ struct ProgressMeter: View {
         .frame(height: 6)
     }
 }
-
-// MARK: - Window chrome
-
-struct WindowAccessor: NSViewRepresentable {
-    let onResolve: (NSWindow) -> Void
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { if let window = view.window { onResolve(window) } }
-        return view
-    }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
-extension View {
-    /// Paints the window title bar to match the content background — adapts to light / dark mode.
-    func wispWindowChrome() -> some View {
-        background(WindowAccessor { window in
-            window.backgroundColor = NSColor(Theme.windowBG)
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
-        })
-    }
-}
