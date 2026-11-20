@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import WhispCore
 
 // MARK: - Adaptive color helper
 
@@ -8,6 +9,15 @@ import AppKit
 /// SwiftUI picks the right one automatically when the window's colorScheme changes.
 private func adaptive(_ light: NSColor, _ dark: NSColor) -> Color {
     Color(NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light })
+}
+
+/// Resolves both the selected palette and appearance when AppKit draws the color.
+private func paletteColor(_ token: @escaping @Sendable (ThemeTokens) -> UInt32) -> Color {
+    Color(NSColor(name: nil) { appearance in
+        let palette = ThemePalette(rawValue: UserDefaults.standard.string(forKey: ThemePalette.storageKey) ?? "") ?? .default
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return hex(token(palette.tokens(dark: dark)))
+    })
 }
 
 private func hex(_ value: UInt32) -> NSColor {
@@ -19,21 +29,13 @@ private func hex(_ value: UInt32) -> NSColor {
 
 // MARK: - Fluid Design palette (Whisp-x)
 
-/// Raw ramps from the Whisp-x "Fluid Design" system. Semantic tokens below resolve from these.
+/// Raw ramps from the Whisp-x "Fluid Design" system retained for supporting tokens.
 enum Fluid {
     // Neutral (warm paper → ink)
-    static let neutral0   = hex(0xFFFFFF)
-    static let neutral50  = hex(0xF7F4EF)   // app background field
     static let neutral100 = hex(0xF0ECE5)
     static let neutral200 = hex(0xE3DDD3)
-    static let neutral300 = hex(0xCFC8BC)
-    static let neutral400 = hex(0xA9A296)
-    static let neutral500 = hex(0x7E776C)
-    static let neutral600 = hex(0x574F49)
     static let neutral700 = hex(0x3A363B)
-    static let neutral800 = hex(0x2A2932)
     static let neutral900 = hex(0x20212B)
-    static let neutral950 = hex(0x16161E)
 
     // Clay (accent)
     static let clay100 = hex(0xF0E2DB)
@@ -58,27 +60,26 @@ enum Fluid {
 
 // MARK: - Theme (semantic tokens)
 
-/// Centralised palette resolving the Whisp-x semantic tokens. Light = warm paper,
-/// dark = deep neutral. Names are kept stable so the rest of the app keeps compiling.
+/// Semantic tokens from the selected light/dark palette. Names stay stable for existing views.
 enum Theme {
     // Backgrounds
-    static let windowBG = adaptive(Fluid.neutral50, Fluid.neutral950)   // --bg
-    static let cardBG   = adaptive(Fluid.neutral0,  Fluid.neutral800)   // --surface
+    static let windowBG = paletteColor { $0.window }   // --bg
+    static let cardBG   = paletteColor { $0.surface }  // --surface
     static let inputBG  = adaptive(Fluid.neutral100, Fluid.neutral700)
     static let groupBG  = adaptive(Fluid.neutral100, Fluid.neutral700)
 
     // Text
-    static let primaryText   = adaptive(Fluid.ink, Fluid.neutral50)        // --text
-    static let secondaryText = adaptive(Fluid.neutral600, Fluid.neutral300) // --text-secondary
-    static let mutedText     = adaptive(Fluid.neutral500, Fluid.neutral400) // --text-muted
+    static let primaryText   = paletteColor { $0.text }  // --text
+    static let secondaryText = paletteColor { $0.text2 } // --text-secondary
+    static let mutedText     = paletteColor { $0.muted } // --text-muted
 
     // Accent / utilities
-    static var accent: Color { AccentPalette.selected.color }
+    static let accent = paletteColor { $0.accent }
     static var accentSoft: Color { accent.opacity(0.12) }
-    /// Peach highlight — keycaps & progress fill (independent of the user accent).
-    static let peach    = adaptive(Fluid.peach300, Fluid.peach300)
+    /// Palette highlight — keycaps & progress fill.
+    static let peach    = paletteColor { $0.highlight }
     static let peachInk = adaptive(Fluid.ink, Fluid.ink)
-    static let badge    = adaptive(Fluid.peach300, Fluid.peach300)
+    static let badge    = paletteColor { $0.highlight }
     static let danger   = adaptive(hex(0xB05340), hex(0xC97A66))
 
     static let selection = adaptive(
@@ -153,58 +154,6 @@ extension Font {
     /// Geist Mono — numerals, timestamps, keycaps.
     static func geistMono(size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .custom(GeistFont.monoName(weight), size: size)
-    }
-}
-
-// MARK: - Accent palette
-
-/// User-selectable accent color. Default = clay (the Whisp-x accent).
-enum AccentPalette: String, CaseIterable, Identifiable {
-    case clay, violet, mint, blue, indigo, green, orange, pink, graphite
-    var id: String { rawValue }
-
-    static var selected: AccentPalette {
-        AccentPalette(rawValue: UserDefaults.standard.string(forKey: "accentColor") ?? "clay") ?? .clay
-    }
-
-    var color: Color {
-        switch self {
-        case .clay:     adaptive(Fluid.clay500, Fluid.clay300) // #9E6752 → clay-300 in dark
-        case .violet:   Color(red: 0.545, green: 0.471, blue: 0.969)
-        case .mint:     Color(red: 0.094, green: 0.765, blue: 0.710)
-        case .blue:     Color(red: 0.184, green: 0.486, blue: 0.965)
-        case .indigo:   Color(red: 0.369, green: 0.361, blue: 0.902)
-        case .green:    Color(red: 0.204, green: 0.741, blue: 0.349)
-        case .orange:   Color(red: 0.957, green: 0.569, blue: 0.149)
-        case .pink:     Color(red: 0.918, green: 0.271, blue: 0.451)
-        case .graphite: Color(red: 0.412, green: 0.412, blue: 0.439)
-        }
-    }
-}
-
-// MARK: - Font style
-
-enum AppFontStyle: String, CaseIterable, Identifiable {
-    case system, rounded, serif, mono
-    var id: String { rawValue }
-    var name: String {
-        switch self {
-        case .system:  "System"
-        case .rounded: "Rounded"
-        case .serif:   "Serif"
-        case .mono:    "Mono"
-        }
-    }
-    var design: Font.Design {
-        switch self {
-        case .system:  .default
-        case .rounded: .rounded
-        case .serif:   .serif
-        case .mono:    .monospaced
-        }
-    }
-    static var selected: AppFontStyle {
-        AppFontStyle(rawValue: UserDefaults.standard.string(forKey: "fontStyle") ?? "system") ?? .system
     }
 }
 

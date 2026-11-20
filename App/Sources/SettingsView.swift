@@ -13,17 +13,17 @@ import WhispASR
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var updater: UpdaterController
+    @Environment(\.colorScheme) private var colorScheme
     @Query(sort: \DictionaryEntry.term) private var entries: [DictionaryEntry]
     @State private var newTerm = ""
     @State private var newReplacement = ""
-    @State private var category: SettingsCategory = .general
+    @SceneStorage("settingsCategory") private var category: SettingsCategory = .general
 
     @AppStorage("dictationLanguages") private var dictationLanguages = "en-US"
     @AppStorage("enhancementStyle") private var enhancementStyle = "auto"
     @AppStorage("commandModeEnabled") private var commandModeEnabled = false
     @AppStorage("appLanguage") private var appLanguage = "system"
-    @AppStorage("accentColor") private var accentColor = "clay"
-    @AppStorage("fontStyle") private var fontStyle = "system"
+    @AppStorage(ThemePalette.storageKey) private var themePalette = ThemePalette.default.rawValue
     @AppStorage("colorScheme") private var colorSchemeRaw = "system"
     @AppStorage("enhancementProvider") private var enhancementProviderID = "openai"
     @AppStorage("enhancementModel") private var enhancementModel = ""
@@ -338,21 +338,27 @@ struct SettingsView: View {
                     .labelsHidden().pickerStyle(.segmented).frame(width: 190)
                 }
                 RowDivider()
-                SettingRow("Accent color", description: "Used across the app.") {
+                SettingRow("Theme", description: "Used across the app.") {
                     HStack(spacing: 9) {
-                        ForEach(AccentPalette.allCases) { palette in
-                            Button { accentColor = palette.rawValue } label: {
-                                Circle().fill(palette.color).frame(width: 18, height: 18)
+                        ForEach(ThemePalette.allCases) { palette in
+                            let tokens = palette.tokens(dark: colorScheme == .dark)
+                            Button { themePalette = palette.rawValue } label: {
+                                HStack(spacing: 0) {
+                                    ForEach([tokens.window, tokens.accent], id: \.self) { value in
+                                        Color(.sRGB, red: Double((value >> 16) & 0xFF) / 255,
+                                              green: Double((value >> 8) & 0xFF) / 255,
+                                              blue: Double(value & 0xFF) / 255, opacity: 1)
+                                    }
+                                }
+                                    .frame(width: 18, height: 18).clipShape(Circle())
                                     .overlay(Circle().strokeBorder(Theme.primaryText.opacity(0.85),
-                                                                   lineWidth: accentColor == palette.rawValue ? 2 : 0).padding(-3))
+                                                                   lineWidth: themePalette == palette.rawValue ? 2 : 0).padding(-3))
                             }
                             .buttonStyle(.plain).pointingCursor()
+                            .help(palette.displayName)
+                            .accessibilityLabel(palette.displayName)
                         }
                     }
-                }
-                RowDivider()
-                SettingRow("Font", description: "App-wide typography.") {
-                    WispValueMenu(selection: $fontStyle, options: AppFontStyle.allCases.map { ($0.rawValue, $0.name) })
                 }
             }
         }

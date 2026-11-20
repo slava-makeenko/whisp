@@ -32,8 +32,6 @@ struct WhispApp: App {
     @AppStorage("transcriptionEngine") private var transcriptionEngine = "auto"
     @AppStorage("commandModeEnabled") private var commandModeEnabled = false
     @AppStorage("appLanguage") private var appLanguage = "system"
-    @AppStorage("accentColor") private var accentColor = "clay"
-    @AppStorage("fontStyle") private var fontStyle = "system"
     @AppStorage("colorScheme") private var colorSchemeRaw = "system"
     private var preferredScheme: ColorScheme? {
         switch colorSchemeRaw { case "light": .light; case "dark": .dark; default: nil }
@@ -58,6 +56,14 @@ struct WhispApp: App {
     private let dictionaryStore: DictionaryStore
 
     init() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: ThemePalette.storageKey) == nil {
+            let palette = ThemePalette.migrated(themePalette: nil, legacyAccent: defaults.string(forKey: "accentColor"))
+            defaults.set(palette.rawValue, forKey: ThemePalette.storageKey)
+        }
+        defaults.removeObject(forKey: "accentColor")
+        defaults.removeObject(forKey: "fontStyle")
+
         do {
             container = try PersistenceController.makeContainer()
         } catch {
@@ -224,9 +230,6 @@ struct WhispApp: App {
         default:   Locale.autoupdatingCurrent
         }
     }
-
-    private var appAccent: Color { (AccentPalette(rawValue: accentColor) ?? .clay).color }
-    private var appFontDesign: Font.Design { (AppFontStyle(rawValue: fontStyle) ?? .system).design }
 
     @ViewBuilder private var baseRoot: some View {
         RootView()

@@ -28,7 +28,7 @@ struct RootView: View {
 
     @State private var selection: Section = .dashboard
     @EnvironmentObject private var updater: UpdaterController
-    @AppStorage("accentColor") private var accentColor = "clay"
+    @AppStorage(ThemePalette.storageKey) private var themePalette = ThemePalette.default.rawValue
     @AppStorage("colorScheme") private var colorSchemeRaw = "system"
     @AppStorage("didVisitHelp") private var didVisitHelp = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -63,10 +63,11 @@ struct RootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .ignoresSafeArea(.all, edges: .top)
-        .tint((AccentPalette(rawValue: accentColor) ?? .clay).color)
+        .tint(Theme.accent)
         .font(.geist(size: 13))
         .preferredColorScheme(preferredScheme)
         .wispWindowChrome()
+        .id(themePalette)
         .onReceive(NotificationCenter.default.publisher(for: .whispOpenSettings)) { _ in
             selection = .settings
         }
