@@ -491,6 +491,8 @@ struct DashboardView: View {
     private static func dayStreak(_ dates: [Date], through date: Date, calendar: Calendar = .current) -> Int {
         let days = Set(dates.map { calendar.startOfDay(for: $0) })
         var day = calendar.startOfDay(for: date)
+        // No dictation yet today: the streak stays alive until the day ends, so count from yesterday.
+        if !days.contains(day), let yesterday = calendar.date(byAdding: .day, value: -1, to: day) { day = yesterday }
         var count = 0
         while days.contains(day) {
             count += 1

@@ -177,6 +177,8 @@ public actor TranscriptionQueue {
         let windowFrames = AVAudioFrameCount(max(1, format.sampleRate * 30))
         var fullText = ""
         while file.framePosition < total, !Task.isCancelled {
+            // Removing the job from the queue cancels it: stop so the queue moves on.
+            guard jobs.contains(where: { $0.id == jobID }) else { throw CancellationError() }
             guard let window = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: windowFrames) else { break }
             try file.read(into: window, frameCount: windowFrames)
             if window.frameLength == 0 { break }

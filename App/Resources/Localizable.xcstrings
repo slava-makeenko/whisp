@@ -56,6 +56,7 @@
     "Unknown app" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Неизвестное приложение" } } } },
     "Copy dictation" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Скопировать диктовку" } } } },
     "Enhancement" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Улучшение текста" } } } },
+    "Add an API key to use Cloud" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Добавьте API-ключ, чтобы использовать облако" } } } },
     "Local" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Локально" } } } },
     "Cloud" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Облако" } } } },
 

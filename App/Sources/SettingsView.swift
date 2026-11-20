@@ -407,11 +407,17 @@ struct SettingsView: View {
         Form {
             // Status + local cleanup
             Section {
-                Picker("Enhancement", selection: $forceLocalEnhancement) {
+                Picker("Enhancement", selection: Binding(get: { forceLocalEnhancement || apiKey.isEmpty },
+                                                         set: { forceLocalEnhancement = $0 })) {
                     Text("Local").tag(true)
                     Text("Cloud").tag(false)
                 }
                 .pickerStyle(.segmented)
+                .disabled(apiKey.isEmpty)
+                if apiKey.isEmpty {
+                    Text("Add an API key to use Cloud")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 LabeledContent {
                     if cloudActive {
                         Label("Active", systemImage: "checkmark.circle.fill")

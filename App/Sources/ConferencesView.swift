@@ -190,6 +190,8 @@ private struct ConferenceDetail: View {
                         .help("Delete")
                 }
                 .onChange(of: isEditingTitle) { _, editing in titleFocused = editing }
+                .onChange(of: titleFocused) { _, focused in if !focused && isEditingTitle { commitTitle() } }
+                .onDisappear { if isEditingTitle { commitTitle() } }
 
                 if let url = selectedAudioURL, FileManager.default.fileExists(atPath: url.path) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -253,7 +255,7 @@ private struct ConferenceDetail: View {
         }
         .scrollContentBackground(.hidden)
         .background(Theme.windowBG)
-        .onChange(of: echoCleaningStore[conference.id].audioVersion, initial: true) { _, version in
+        .onChange(of: echoCleaningStore[conference.id].audioVersion) { _, version in
             if version > 0, !isCleaningEcho { audioVersion = .cleaned }
         }
     }

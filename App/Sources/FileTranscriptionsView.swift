@@ -234,6 +234,8 @@ private struct FileDetail: View {
                 .help("Delete transcription")
         }
         .onChange(of: isEditingTitle) { _, editing in titleFocused = editing }
+        .onChange(of: titleFocused) { _, focused in if !focused && isEditingTitle { commitTitle() } }
+        .onDisappear { if isEditingTitle { commitTitle() } }
     }
 
     @ViewBuilder private var attachedFile: some View {

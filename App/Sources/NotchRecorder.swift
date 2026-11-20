@@ -163,6 +163,7 @@ struct NotchPillView: View {
 
     private enum Mode: Hashable { case idle, preparing, dictation, meeting, transcribing, inserted }
 
+    @AppStorage(ThemePalette.storageKey) private var themePalette = ThemePalette.default.rawValue   // re-render on palette change
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var glassNamespace
     @State private var mode: Mode = .idle

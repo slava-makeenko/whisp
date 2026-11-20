@@ -7,9 +7,17 @@ import WhispCore
 struct HistoryView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Transcription.createdAt, order: .reverse) private var items: [Transcription]
-    @State private var searchText = ""
-    @State private var selection: UUID?
-    @State private var inspectorPresented = false
+    // SceneStorage so a palette change (which re-creates the root via .id) keeps this state.
+    @SceneStorage("history.search") private var searchText = ""
+    @SceneStorage("history.selection") private var selectionRaw = ""
+    @SceneStorage("history.inspector") private var inspectorPresented = false
+    private var selection: UUID? {
+        get { UUID(uuidString: selectionRaw) }
+        nonmutating set { selectionRaw = newValue?.uuidString ?? "" }
+    }
+    private var selectionBinding: Binding<UUID?> {
+        Binding(get: { selection }, set: { selection = $0 })
+    }
 
     var body: some View {
         let filtered = searchText.isEmpty ? items : items.filter {
@@ -21,7 +29,7 @@ struct HistoryView: View {
             .sorted { $0.day > $1.day }
         let selected = filtered.first { $0.id == selection }
 
-        List(selection: $selection) {
+        List(selection: selectionBinding) {
             ForEach(sections, id: \.day) { section in
                 Section {
                     ForEach(section.items) { item in

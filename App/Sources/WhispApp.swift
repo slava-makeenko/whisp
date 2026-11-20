@@ -253,17 +253,13 @@ struct WhispApp: App {
             .onReceive(NotificationCenter.default.publisher(for: .whispToggleDictation)) { _ in
                 controller.toggle()
             }
-            .onReceive(NotificationCenter.default.publisher(for: .whispHotkeyCaptureBegan)) { _ in
-                suspendHotkeysForCapture()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .whispHotkeyCaptureEnded)) { _ in
-                applyHotkey(); applyConferenceHotkey(); applyFilePickerHotkey()
-            }
     }
 
-    @ViewBuilder private var mainRoot: some View {
-        baseRoot
-            .onChange(of: dictationLanguages, initial: true) { _, _ in applyTranscriptionOptions() }
+    /// Apply-on-change handlers for settings. Attached to BOTH the main window and the Settings scene so
+    /// changes take effect even when the main window is closed (app running from the menu bar).
+    /// Safe to run twice when both are open: every apply* is idempotent (monitors stop() before start()).
+    private func withSettingsHandlers<V: View>(_ view: V) -> some View {
+        view
             .onChange(of: trimSilence) { applyTranscriptionOptions() }
             .onChange(of: autoStopOnSilence) { applyTranscriptionOptions() }
             .onChange(of: transcriptionEngine) { applyTranscriptionOptions() }
@@ -275,6 +271,18 @@ struct WhispApp: App {
             .onChange(of: conferenceHotkeyModifiers) { applyConferenceHotkey() }
             .onChange(of: filePickerHotkeyKeyCode) { applyFilePickerHotkey() }
             .onChange(of: filePickerHotkeyModifiers) { applyFilePickerHotkey() }
+            .onChange(of: dictationLanguages) { applyTranscriptionOptions() }
+            .onReceive(NotificationCenter.default.publisher(for: .whispHotkeyCaptureBegan)) { _ in
+                suspendHotkeysForCapture()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .whispHotkeyCaptureEnded)) { _ in
+                applyHotkey(); applyConferenceHotkey(); applyFilePickerHotkey()
+            }
+    }
+
+    @ViewBuilder private var mainRoot: some View {
+        withSettingsHandlers(baseRoot)
+            .onAppear { applyTranscriptionOptions() }   // initial apply on launch (once, main window only)
     }
 
     var body: some Scene {
@@ -292,7 +300,7 @@ struct WhispApp: App {
         }
 
         Settings {
-            SettingsRootView()
+            withSettingsHandlers(SettingsRootView())
                 .environmentObject(updaterController)
                 .environment(\.locale, appLocale)
                 .modelContainer(container)
@@ -454,6 +462,7 @@ private struct MenuBarContent: View {
     @Environment(DictationController.self) private var controller
     @Environment(ConferenceController.self) private var conference
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     @AppStorage("dictationLanguages") private var dictationLanguages = "en-US"
     @AppStorage("enhancementStyle") private var enhancementStyle = "auto"
 
@@ -495,7 +504,11 @@ private struct MenuBarContent: View {
             }
         }
         Divider()
-        SettingsLink()
+        Button("Settings…") {
+            NSApp.activate(ignoringOtherApps: true)
+            openSettings()
+        }
+        .keyboardShortcut(",")
         Button("Quit whisp") { NSApplication.shared.terminate(nil) }
             .keyboardShortcut("q")
     }

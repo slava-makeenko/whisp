@@ -55,7 +55,7 @@ struct RootView: View {
                     Label(LocalizedStringKey(controller.state == .recording ? "Stop" : "Dictate"),
                           systemImage: controller.state == .recording ? "stop.fill" : "mic.fill")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(Theme.windowBG)
+                        .foregroundStyle(Theme.onAccent)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(Theme.accent, in: Capsule())

@@ -109,4 +109,61 @@ import WhispASR
             return
         }
     }
+
+    private actor WindowCounter {
+        var count = 0
+        func hit() { count += 1 }
+    }
+
+    private struct SlowWindowTranscriber: TranscriptionService {
+        let id = TranscriptionBackendID.whisper
+        let counter: WindowCounter
+        func availability(for options: TranscriptionOptions) async -> BackendAvailability { .ready }
+        func prepare(_ options: TranscriptionOptions) async throws {}
+        func stream(_ audio: AudioStream, options: TranscriptionOptions)
+            -> AsyncThrowingStream<TranscriptionEvent, Error> {
+            AsyncThrowingStream { cont in
+                Task {
+                    await counter.hit()
+                    try? await Task.sleep(for: .milliseconds(100))
+                    cont.yield(.final(TranscriptionResult(text: "w", segments: [], backend: id)))
+                    cont.finish()
+                }
+            }
+        }
+        func transcribeFile(_ url: URL, options: TranscriptionOptions) async throws -> TranscriptionResult {
+            TranscriptionResult(text: "w", segments: [], backend: id)
+        }
+    }
+
+    @Test func removingRunningPlainJobStopsItAndNextJobStarts() async throws {
+        func makeWav(seconds: Int) throws -> URL {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("test-\(UUID()).wav")
+            let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(16000 * seconds)))
+            buffer.frameLength = AVAudioFrameCount(16000 * seconds)
+            try file.write(from: buffer)
+            return url
+        }
+        let long = try makeWav(seconds: 300)   // 10 windows
+        let short = try makeWav(seconds: 5)    // 1 window
+        defer { try? FileManager.default.removeItem(at: long); try? FileManager.default.removeItem(at: short) }
+        let counter = WindowCounter()
+        let queue = TranscriptionQueue(router: TranscriptionRouter(backends: [SlowWindowTranscriber(counter: counter)]))
+        let run = Task { await queue.enqueue([long, short]) }
+        defer { run.cancel() }
+        for _ in 0..<200 {
+            if await counter.count >= 1 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let first = try #require(await queue.currentJobs().first)
+        await queue.remove(first.id)
+        await run.value
+        let jobs = await queue.currentJobs()
+        #expect(jobs.count == 1)
+        #expect(jobs.first?.url == short)
+        #expect(jobs.first?.state == .done("w"))
+        #expect(await counter.count <= 3)   // long job stopped after ~1 window, plus the short one
+    }
 }
