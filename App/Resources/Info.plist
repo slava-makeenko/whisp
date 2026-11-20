@@ -20,7 +20,7 @@
         <string>ru</string>
     </array>
     <key>LSMinimumSystemVersion</key>
-    <string>14.4</string>
+    <string>26.0</string>
     <key>ATSApplicationFontsPath</key>
     <string>Fonts</string>
     <key>NSMicrophoneUsageDescription</key>

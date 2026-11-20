@@ -67,7 +67,7 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: outputURL.path))
     }
 
-    @Test @available(macOS 14.2, *)
+    @Test
     func aggregateDeviceDoesNotStackOutputStreams() {
         let description = ConferenceCapturer.makeAggregateDescription(
             aggregateUID: "test.aggregate", tapUID: "test.tap", micUID: "test.mic")

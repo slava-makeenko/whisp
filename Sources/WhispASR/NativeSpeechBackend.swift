@@ -10,14 +10,13 @@ import WhispAudio
 ///
 /// API confirmed against the Speech.framework `.swiftinterface` in the macOS 26.5 SDK.
 /// Resolves VERIFY-ASR-3. Runtime behaviour is validated manually (needs the model + mic).
-@available(macOS 26, *)
 public actor NativeSpeechBackend: TranscriptionService {
     public nonisolated let id = TranscriptionBackendID.nativeSpeech
 
     public init() {}
 
     public func availability(for options: TranscriptionOptions) async -> BackendAvailability {
-        // OS is gated by @available; here we only check the locale is offered.
+        // Here we only check whether the locale is offered.
         await Self.supports(options.locale) ? .ready : .unsupportedOS
     }
 
@@ -113,7 +112,6 @@ public actor NativeSpeechBackend: TranscriptionService {
 
 /// Converts a 16 kHz mono Float `AudioChunk` to the analyzer's preferred format.
 /// `@unchecked Sendable`: only ever used inside the single driver task's feed loop.
-@available(macOS 26, *)
 private final class NativeBufferConverter: @unchecked Sendable {
     private var converter: AVAudioConverter?
     private var pendingInput: AVAudioPCMBuffer?

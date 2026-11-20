@@ -4,7 +4,7 @@ name: whisp
 options:
   bundleIdPrefix: com.slavamakeenko
   deploymentTarget:
-    macOS: "14.4"
+    macOS: "26.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -24,7 +24,7 @@ targets:
   whisp:
     type: application
     platform: macOS
-    deploymentTarget: "14.4"
+    deploymentTarget: "26.0"
     sources:
       - App/Sources
       - App/Resources/Assets.xcassets

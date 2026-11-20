@@ -15,8 +15,7 @@ public enum BuildConfig: Sendable {
     }
 
     /// `ENABLE_NATIVE_SPEECH_ANALYZER` — compile-time flag that includes the native
-    /// macOS 26 `SpeechAnalyzer` backend. Selection is still gated at runtime by an
-    /// `@available(macOS 26, *)` check (see WhispASR).
+    /// macOS 26 `SpeechAnalyzer` backend. Selection is available on the minimum supported OS.
     public static var nativeSpeechAnalyzerCompiledIn: Bool {
         #if ENABLE_NATIVE_SPEECH_ANALYZER
         return true

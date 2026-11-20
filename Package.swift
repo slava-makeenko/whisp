@@ -19,7 +19,7 @@ let aec3ArchitectureExcludes = [
 // and consumes these products. Swift 6 language mode (default at tools 6.0) → strict concurrency.
 let package = Package(
     name: "Whisp",
-    platforms: [.macOS(.v14)], // app target enforces the real 14.4 floor; logic compiles for 14.0+
+    platforms: [.macOS("26.0")], // the minimum supported macOS version is 26
     products: [
         .library(name: "WhispCore", targets: ["WhispCore"]),
         .library(name: "WhispAudio", targets: ["WhispAudio"]),

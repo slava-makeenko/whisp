@@ -31,7 +31,6 @@ private final class LevelTracker: @unchecked Sendable {
 ///
 /// `@unchecked Sendable`: CoreAudio ids are configured before `start` returns and torn down in
 /// `stop`; the IO block touches only Sendable values. `start`/`stop` run from one context (the main actor).
-@available(macOS 14.2, *)
 public final class ConferenceCapturer: @unchecked Sendable {
     private let levelsStream: AsyncStream<Float>
     private let levelsContinuation: AsyncStream<Float>.Continuation
