@@ -4,6 +4,7 @@ import AVFoundation
 import AppKit
 import UniformTypeIdentifiers
 import WhispCore
+import WhispAudio
 
 /// The "Conference" sidebar tab: recordings made in Conference Mode, each with its transcript and a
 /// player for the captured audio. Master list on the left, detail (player + transcript) on the right.
@@ -64,6 +65,7 @@ struct ConferencesView: View {
 
     private func delete(_ conf: Conference) {
         if let url = conf.audioURL { try? FileManager.default.removeItem(at: url) }
+        if let url = conf.echoCleanedAudioURL { try? FileManager.default.removeItem(at: url) }
         let nextID = conferences.first { $0.id != conf.id }?.id
         modelContext.delete(conf)
         try? modelContext.save()
@@ -96,11 +98,20 @@ private struct ConferenceRow: View {
 }
 
 private struct ConferenceDetail: View {
+    private enum AudioVersion: String, CaseIterable, Identifiable {
+        case original, cleaned
+        var id: Self { self }
+        var title: String { self == .original ? "Original" : "Echo cleaned" }
+    }
+
     @Bindable var conference: Conference
     let onDelete: () -> Void
     @Environment(\.modelContext) private var modelContext
     @State private var isEditingTitle = false
     @State private var isRenamingSpeakers = false
+    @State private var audioVersion: AudioVersion = .original
+    @State private var isCleaningEcho = false
+    @State private var echoCleaningError: String?
     /// Speaker names being typed. Kept out of the model until "Done" so the transcript doesn't
     /// re-label on every keystroke.
     @State private var draftNames: [String: String] = [:]
@@ -153,13 +164,52 @@ private struct ConferenceDetail: View {
                     }
                     Button(action: onDelete) { Image(systemName: "trash").font(.geist(size: 13)) }
                         .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
+                        .disabled(isCleaningEcho)
                         .help("Delete")
                 }
                 .onChange(of: isEditingTitle) { _, editing in titleFocused = editing }
                 .onChange(of: titleFocused) { _, focused in if !focused { commitTitle() } }
 
-                if let url = conference.audioURL, FileManager.default.fileExists(atPath: url.path) {
-                    ConferenceAudioPlayer(url: url)
+                if let url = selectedAudioURL, FileManager.default.fileExists(atPath: url.path) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if cleanedAudioExists {
+                            Picker("Audio", selection: $audioVersion) {
+                                ForEach(AudioVersion.allCases) { version in
+                                    Text(version.title).tag(version)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(maxWidth: 280)
+                        }
+
+                        ConferenceAudioPlayer(url: url).id(url)
+
+                        HStack(spacing: 8) {
+                            Button(action: cleanEcho) {
+                                if isCleaningEcho {
+                                    ProgressView().controlSize(.small)
+                                    Text("Cleaning echo…")
+                                } else {
+                                    Label(cleanedAudioExists ? "Clean audio again" : "Clean Audio Echo",
+                                          systemImage: "waveform")
+                                }
+                            }
+                            .disabled(isCleaningEcho)
+                            .pointingCursor()
+
+                            Text("Audio only · transcript stays unchanged · original is kept")
+                                .font(.geist(size: 11))
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+
+                        if let echoCleaningError {
+                            Text(echoCleaningError)
+                                .font(.geist(size: 11))
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
 
                 if conference.transcript.isEmpty {
@@ -249,6 +299,48 @@ private struct ConferenceDetail: View {
         guard isEditingTitle else { return }
         isEditingTitle = false
         try? modelContext.save()
+    }
+
+    private var cleanedAudioExists: Bool {
+        guard let url = conference.echoCleanedAudioURL else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private var selectedAudioURL: URL? {
+        if audioVersion == .cleaned, cleanedAudioExists {
+            return conference.echoCleanedAudioURL
+        }
+        return conference.audioURL
+    }
+
+    private func cleanEcho() {
+        guard !isCleaningEcho,
+              let inputURL = conference.audioURL,
+              let directory = try? AppConstants.conferenceRecordingsDirectory() else { return }
+
+        let baseName = inputURL.deletingPathExtension().lastPathComponent
+        let outputFileName = "\(baseName)-aec3.m4a"
+        let outputURL = directory.appendingPathComponent(outputFileName)
+        echoCleaningError = nil
+        isCleaningEcho = true
+        // Release the currently open derived file before atomically replacing it on "Clean again".
+        if cleanedAudioExists { audioVersion = .original }
+
+        Task {
+            do {
+                _ = try await Task.detached(priority: .userInitiated) {
+                    try ConferenceEchoCleaner.clean(inputURL: inputURL, outputURL: outputURL)
+                }.value
+                conference.echoCleanedAudioFileName = outputFileName
+                try modelContext.save()
+                audioVersion = .cleaned
+            } catch is CancellationError {
+                // The detail disappeared while processing; there is nothing to show.
+            } catch {
+                echoCleaningError = error.localizedDescription
+            }
+            isCleaningEcho = false
+        }
     }
 
     private var durationText: String {

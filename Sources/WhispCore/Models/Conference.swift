@@ -12,6 +12,8 @@ public final class Conference {
     /// File name relative to `AppConstants.conferenceRecordingsDirectory()` — never an absolute URL,
     /// so the store survives the container moving.
     public var audioFileName: String = ""
+    /// Optional AEC3-processed copy. The original recording is always retained for A/B comparison.
+    public var echoCleanedAudioFileName: String = ""
     public var durationMs: Int = 0
     public var sourceAppBundleID: String?
     public var wordCount: Int = 0
@@ -40,5 +42,12 @@ extension Conference {
         guard !audioFileName.isEmpty,
               let dir = try? AppConstants.conferenceRecordingsDirectory() else { return nil }
         return dir.appendingPathComponent(audioFileName)
+    }
+
+    /// Absolute URL of the derived echo-cleaned copy, when one has been generated.
+    public var echoCleanedAudioURL: URL? {
+        guard !echoCleanedAudioFileName.isEmpty,
+              let dir = try? AppConstants.conferenceRecordingsDirectory() else { return nil }
+        return dir.appendingPathComponent(echoCleanedAudioFileName)
     }
 }

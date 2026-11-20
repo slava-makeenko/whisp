@@ -113,8 +113,8 @@ final class ConferenceController {
     /// Below this peak RMS a source is treated as silent (no audio captured).
     private static let silenceThreshold: Float = 0.0008
     private static let noAudioHint =
-        "⚠️ No audio was captured. Conference Mode needs Microphone and Audio Recording permission — "
-        + "grant them in System Settings → Privacy & Security, then record again."
+        "⚠️ No audio reached Conference Mode. Check that Microphone and System Audio Recording are "
+        + "enabled for whisp in System Settings → Privacy & Security, then restart whisp and record again."
     private static let noSystemAudioHint =
         "⚠️ Only your microphone was captured — the system audio was silent. Grant Audio Recording "
         + "permission (System Settings → Privacy & Security) so the other side is recorded too."

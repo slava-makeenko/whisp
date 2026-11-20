@@ -84,23 +84,10 @@ public final class ConferenceCapturer: @unchecked Sendable {
         let micUID = micDevID.flatMap { Self.deviceUID($0) }
         let micChannels = micDevID.map { Self.inputChannelCount(of: $0) } ?? 0
 
-        var description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Whisp Conference",
-            kAudioAggregateDeviceUIDKey: UUID().uuidString,
-            kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapListKey: [[
-                kAudioSubTapUIDKey: tapDescription.uuid.uuidString,
-                kAudioSubTapDriftCompensationKey: true,
-            ]],
-        ]
-        if let micUID {
-            description[kAudioAggregateDeviceMainSubDeviceKey] = micUID
-            description[kAudioAggregateDeviceSubDeviceListKey] = [[
-                kAudioSubDeviceUIDKey: micUID,
-                kAudioSubDeviceDriftCompensationKey: true,
-            ]]
-        }
+        let description = Self.makeAggregateDescription(
+            aggregateUID: UUID().uuidString,
+            tapUID: tapDescription.uuid.uuidString,
+            micUID: micUID)
         var agg = AudioObjectID(kAudioObjectUnknown)
         let aggStatus = AudioHardwareCreateAggregateDevice(description as CFDictionary, &agg)
         guard aggStatus == noErr else { cleanup(); throw ConferenceCaptureError.aggregateCreationFailed(aggStatus) }
@@ -127,6 +114,31 @@ public final class ConferenceCapturer: @unchecked Sendable {
         let startStatus = AudioDeviceStart(agg, proc)
         guard startStatus == noErr else { cleanup(); throw ConferenceCaptureError.deviceStartFailed(startStatus) }
         isRecording = true
+    }
+
+    /// `stacked` controls aggregate output fan-out and must stay disabled for this input capture.
+    /// Enabling it made the mixed physical-input + process-tap aggregate return silent buffers.
+    static func makeAggregateDescription(aggregateUID: String,
+                                         tapUID: String,
+                                         micUID: String?) -> [String: Any] {
+        var description: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "Whisp Conference",
+            kAudioAggregateDeviceUIDKey: aggregateUID,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapListKey: [[
+                kAudioSubTapUIDKey: tapUID,
+                kAudioSubTapDriftCompensationKey: true,
+            ]],
+        ]
+        if let micUID {
+            description[kAudioAggregateDeviceMainSubDeviceKey] = micUID
+            description[kAudioAggregateDeviceSubDeviceListKey] = [[
+                kAudioSubDeviceUIDKey: micUID,
+                kAudioSubDeviceDriftCompensationKey: true,
+            ]]
+        }
+        return description
     }
 
     /// Stops recording, flushes the file, and tears down every CoreAudio resource.
