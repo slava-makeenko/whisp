@@ -33,7 +33,7 @@ enum EnhancementProvider: String, CaseIterable, Identifiable {
     var models: [String] {
         switch self {
         case .openAI:     ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"]
-        case .groq:       ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "openai/gpt-oss-120b", "qwen3-32b"]
+        case .groq:       ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.6-27b"]
         case .openRouter: ["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet", "meta-llama/llama-3.3-70b-instruct", "google/gemini-2.0-flash-001"]
         case .anthropic:  ["claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"]
         }

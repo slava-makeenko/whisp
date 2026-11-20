@@ -417,7 +417,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                if cloudActive {
+                if !apiKey.isEmpty {
                     RowDivider()
                     SettingRow("Model") {
                         WispValueMenu(selection: modelPickerBinding,
@@ -427,6 +427,8 @@ struct SettingsView: View {
                         RowDivider()
                         SettingRow("Model id") { TextField("", text: $enhancementModel).wispField().frame(width: 200) }
                     }
+                }
+                if cloudActive {
                     RowDivider()
                     SettingRow("Formatting", description: "How the model rewrites your dictation.") {
                         WispValueMenu(selection: $enhancementStyle,
@@ -556,6 +558,10 @@ struct SettingsView: View {
         } catch let error as LLMError {
             testOK = false
             switch error {
+            case .badResponse(404):
+                testMessage = "Model or endpoint not found (HTTP 404). Check the Model selection; the provider may have retired it."
+            case .badResponse(401):
+                testMessage = "API key rejected (HTTP 401). Check your key."
             case .badResponse(let code): testMessage = "HTTP \(code)"
             case .emptyResponse:         testMessage = "Empty response"
             }
