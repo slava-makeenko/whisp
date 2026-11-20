@@ -97,20 +97,6 @@ enum Theme {
         NSColor(srgbRed: 28/255, green: 24/255, blue: 30/255, alpha: 0.07),
         NSColor.black.withAlphaComponent(0.40))
 
-    // Gradients
-    static var gradDusk: LinearGradient {  // hero
-        LinearGradient(colors: [Color(Fluid.clay400), Color(Fluid.espresso), Color(Fluid.ink)],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-    static var gradWarm: LinearGradient {  // progress
-        LinearGradient(colors: [Color(Fluid.peach300), Color(Fluid.clay500)],
-                       startPoint: .leading, endPoint: .trailing)
-    }
-    static var gradEmber: LinearGradient { // reserve
-        LinearGradient(colors: [Color(Fluid.peach400), Color(Fluid.clay600)],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-
     // Radii (Whisp-x scale)
     enum Radius {
         static let xs: CGFloat = 8    // keycaps
@@ -167,17 +153,8 @@ private struct ShadowSm: ViewModifier {
     }
 }
 
-private struct ShadowLg: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .shadow(color: Theme.cardShadow.opacity(1.4), radius: 28, x: 0, y: 18)
-            .shadow(color: Theme.cardShadow, radius: 10, x: 0, y: 6)
-    }
-}
-
 extension View {
     func fdShadowSm() -> some View { modifier(ShadowSm()) }
-    func fdShadowLg() -> some View { modifier(ShadowLg()) }
 }
 
 // MARK: - Card / field modifiers
@@ -304,80 +281,5 @@ struct HotkeyChip: View {
                     .strokeBorder(Color(Fluid.peach500).opacity(0.55), lineWidth: 1)
                     .mask(LinearGradient(colors: [.clear, .black], startPoint: .center, endPoint: .bottom))
             )
-    }
-}
-
-/// Frosted "glass" pill button — hairline border + top sheen, clay icon.
-struct GlassPillButton: View {
-    let title: LocalizedStringKey
-    let systemImage: String
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: systemImage).font(.body.weight(.semibold))
-                Text(title).font(.body.weight(.semibold))
-            }
-            .foregroundStyle(Theme.primaryText)
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Theme.hairlineStrong, lineWidth: 1))
-            .overlay(
-                Capsule().stroke(Color.white.opacity(0.8), lineWidth: 1)
-                    .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .center))
-            )
-            .fdShadowSm()
-            .offset(y: hovering ? -1 : 0)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .animation(.easeOut(duration: 0.14), value: hovering)
-        .onHover { hovering = $0; if $0 { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() } }
-    }
-}
-
-/// Big Geist Mono numeral + muted unit label (stat figure).
-struct StatFigure: View {
-    let value: String
-    let unit: LocalizedStringKey
-    var size: CGFloat = 30
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-            Text(value)
-                .font(.geist(size: size, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Theme.primaryText)
-                .contentTransition(.numericText())
-            Text(unit)
-                .font(.callout)
-                .foregroundStyle(Theme.mutedText)
-        }
-    }
-}
-
-/// All-caps mono overline (date separators).
-struct DateOverline: View {
-    let text: String
-    var body: some View {
-        Text(text.uppercased())
-            .font(.subheadline.weight(.medium).monospacedDigit())
-            .tracking(1.2)
-            .foregroundStyle(Theme.mutedText)
-    }
-}
-
-/// Pill progress meter with warm-gradient fill.
-struct ProgressMeter: View {
-    var value: Double            // 0...1
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Theme.hairline)
-                Capsule().fill(Theme.gradWarm)
-                    .frame(width: max(6, geo.size.width * min(max(value, 0), 1)))
-            }
-        }
-        .frame(height: 6)
     }
 }

@@ -3,6 +3,7 @@ import SwiftData
 import AppKit
 import ApplicationServices
 import WhispCore
+import WhispASR
 import WhispInput
 import WhispPlatform
 
@@ -14,22 +15,17 @@ struct DashboardView: View {
 
     @AppStorage("hotkeyKeyCode") private var hotkeyKeyCode = 49
     @AppStorage("hotkeyModifiers") private var hotkeyModifiers = HotkeyModifiers.option.rawValue
-    @AppStorage("conferenceHotkeyKeyCode") private var conferenceHotkeyKeyCode = 49
-    @AppStorage("conferenceHotkeyModifiers") private var conferenceHotkeyModifiers = HotkeyModifiers([.control, .option]).rawValue
-    @AppStorage("filePickerHotkeyKeyCode") private var filePickerHotkeyKeyCode = 31
-    @AppStorage("filePickerHotkeyModifiers") private var filePickerHotkeyModifiers = HotkeyModifiers([.command, .option]).rawValue
-    @AppStorage("colorScheme") private var colorSchemeRaw = "system"
-    @AppStorage("recentCollapsed") private var recentCollapsed = false
+    @AppStorage("hotkeyMode") private var hotkeyMode = HotkeyMode.toggle
+    @AppStorage("transcriptionEngine") private var transcriptionEngine = "auto"
+    @AppStorage("dictationLanguages") private var dictationLanguages = "en-US"
+    @AppStorage("enhancementStyle") private var enhancementStyle = "auto"
     @AppStorage("enhancementProvider") private var enhancementProviderID = "openai"
     @AppStorage("forceLocalEnhancement") private var forceLocalEnhancement = false
 
     @State private var dropTargeted = false
-    @State private var recordHovering = false
     @State private var axTrusted = AXIsProcessTrusted()
     @State private var cloudKeyConfigured = false
-    @State private var spotlightIndex = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private let spotlightTimer = Timer.publish(every: 6, on: .main, in: .common).autoconnect()
+    @State private var currentDay = Date()
 
     private var summary: MetricsSummary { MetricsSummary.from(metrics) }
     private var totalWords: Int {
@@ -38,146 +34,84 @@ struct DashboardView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                greetingRow
-                if !axTrusted { accessibilityBanner }
-
-                HStack(alignment: .top, spacing: 20) {
-                    // Main column
-                    VStack(spacing: 16) {
-                        heroCard
-                        if controller.state != .idle || !controller.liveText.isEmpty || controller.lastInjection != nil {
-                            liveCard
-                        }
-                        filesCard
-                        recentSection
-                    }
-                    .frame(maxWidth: .infinity, alignment: .top)
-
-                    // Right rail
-                    VStack(spacing: 16) {
-                        statsPanel
-                        enhancementCard
-                        hotkeysCard
-                    }
-                    .frame(width: 268)
+            VStack(alignment: .leading, spacing: 28) {
+                header
+                if controller.state != .idle || !controller.liveText.isEmpty || controller.lastInjection != nil {
+                    liveCard
                 }
+                if !axTrusted { accessibilityBanner }
+                statusLine
+                statsRow
+                filesSection
+                todaySection
             }
-            .padding(.horizontal, 28)
-            .padding(.top, 28)
-            .padding(.bottom, 28)
-            .frame(maxWidth: 1120, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .frame(maxWidth: 720, alignment: .leading)
+            .padding(32)
+            .frame(maxWidth: .infinity, alignment: .top)
         }
         .scrollContentBackground(.hidden)
         .background(Theme.windowBG)
-        .onAppear { refreshCloudKey() }
+        .tint(Theme.accent)
+        .onAppear {
+            currentDay = Date()
+            refreshCloudKey()
+        }
         .onChange(of: enhancementProviderID) { _, _ in refreshCloudKey() }
         .onReceive(NotificationCenter.default.publisher(for: .whispCloudKeyChanged)) { _ in
             refreshCloudKey()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            currentDay = Date()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            currentDay = Date()
             axTrusted = AXIsProcessTrusted()
             refreshCloudKey()
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.8), value: controller.state)
     }
 
-    // MARK: - Greeting
+    // MARK: - Header
 
-    private var greetingRow: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text("Hey \(firstName), get back into the flow")
-                .font(.geist(size: 22, weight: .semibold))
-                .kerning(-0.3)
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Ready when you are")
+                .font(.geist(size: 26, weight: .semibold))
                 .foregroundStyle(Theme.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Spacer(minLength: 12)
-
-            recordButton
-            themeToggle
-        }
-    }
-
-    private var recordButton: some View {
-        Button(action: controller.toggle) {
-            ZStack {
-                Circle()
-                    .fill(controller.state == .recording
-                          ? AnyShapeStyle(LinearGradient(colors: [.red, Color(red: 0.8, green: 0.1, blue: 0.2)],
-                                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                          : AnyShapeStyle(Theme.accent))
-                    .frame(width: 38, height: 38)
-                    .shadow(color: (controller.state == .recording ? Color.red : Theme.accent).opacity(0.35),
-                            radius: 8, x: 0, y: 4)
-                if controller.state == .recording {
-                    WaveformView(level: controller.level, tint: .white, barCount: 5,
-                                 maxBarHeight: 12, barWidth: 2, spacing: 1.5)
-                        .frame(width: 18, height: 12)
+            HStack(spacing: 6) {
+                Text(hotkeyLead)
+                if hotkeyMode == .middleClick {
+                    HotkeyChip(label: String(localized: "Middle mouse"))
                 } else {
-                    Image(systemName: controller.state == .transcribing ? "waveform" : "mic.fill")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
+                    ForEach(Array(hotkeyKeycaps.enumerated()), id: \.offset) { _, cap in
+                        HotkeyChip(label: cap)
+                    }
                 }
+                Text(hotkeyHint)
             }
-        }
-        .buttonStyle(.plain)
-        .disabled(controller.state == .transcribing || controller.state == .injecting)
-        .scaleEffect(reduceMotion ? 1 : (recordHovering ? 1.08 : 1))
-        .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.6), value: recordHovering)
-        .onHover { h in recordHovering = h; if h { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() } }
-        .help(controller.state == .recording ? "Stop dictation" : "Start dictation")
-    }
-
-    private var themeToggle: some View {
-        Button {
-            // Cycle through all three states so "follow system" stays reachable.
-            colorSchemeRaw = switch colorSchemeRaw {
-            case "light": "dark"
-            case "dark":  "system"
-            default:      "light"
-            }
-        } label: {
-            Image(systemName: themeIcon)
-                .font(.title3)
-                .foregroundStyle(Theme.secondaryText)
-                .frame(width: 38, height: 38)
-                .background(Theme.cardBG, in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous).stroke(Theme.hairline))
-                .fdShadowSm()
-        }
-        .buttonStyle(.plain).pointingCursor()
-        .help(themeHelp)
-    }
-
-    private var themeIcon: String {
-        switch colorSchemeRaw {
-        case "light": "sun.max"
-        case "dark":  "moon"
-        default:      "circle.lefthalf.filled"   // follow system
+            .font(.callout)
+            .foregroundStyle(Theme.secondaryText)
         }
     }
 
-    private var themeHelp: LocalizedStringKey {
-        switch colorSchemeRaw {
-        case "light": "Appearance: Light (click for Dark)"
-        case "dark":  "Appearance: Dark (click for System)"
-        default:      "Appearance: System (click for Light)"
+    private var hotkeyLead: LocalizedStringKey {
+        switch hotkeyMode {
+        case .pushToTalk, .hybridHold: "Hold"
+        case .toggle: hotkeyKeyCode < 0 ? "Double-tap" : "Press"
+        case .middleClick: "Click"
         }
     }
 
-    private var firstName: String {
-        NSFullUserName().split(separator: " ").first.map(String.init) ?? "there"
-    }
-
-    private var enhancementProvider: EnhancementProvider { EnhancementProvider(rawValue: enhancementProviderID) ?? .openAI }
-
-    /// Whether the active enhancement provider has an API key — drives the dashboard "Local vs Cloud"
-    /// status. Refreshed on appear, app activation, and key/provider changes.
-    private func refreshCloudKey() {
-        let key = (try? KeychainSecretStore().get(enhancementProvider.secretKey)) ?? nil
-        cloudKeyConfigured = !(key ?? "").isEmpty
+    private var hotkeyHint: LocalizedStringKey {
+        switch hotkeyMode {
+        case .pushToTalk: "to talk in any app"
+        case .hybridHold:
+            hotkeyKeyCode < 0
+                ? "to talk, or double-tap to toggle in any app"
+                : "to talk, or tap to toggle in any app"
+        case .toggle, .middleClick: "to start or stop dictation in any app"
+        }
     }
 
     /// Hotkey rendered as individual keycaps (modifiers then key).
@@ -200,93 +134,79 @@ struct DashboardView: View {
     }
 
     private var hotkeyKeycaps: [String] { Self.keycaps(keyCode: hotkeyKeyCode, modifiers: hotkeyModifiers) }
-    private var hotkeyInline: String { hotkeyKeycaps.joined(separator: " ") }
 
-    // MARK: - Hero (rotating feature spotlight)
+    // MARK: - Status
 
-    private struct Spotlight: Identifiable {
-        let id: String
-        let icon: String
-        let title: LocalizedStringKey
-        let subtitle: LocalizedStringKey
-        let cta: LocalizedStringKey
-        let notification: Notification.Name
+    private var enhancementProvider: EnhancementProvider {
+        EnhancementProvider(rawValue: enhancementProviderID) ?? .openAI
     }
+    private var currentStyle: EnhancementStyle { EnhancementStyle(rawValue: enhancementStyle) ?? .auto }
+    private var effectiveCloud: Bool { !forceLocalEnhancement && cloudKeyConfigured }
 
-    /// Rotating promos for the core features — always something useful in the prime banner slot.
-    private var spotlights: [Spotlight] {
-        var items: [Spotlight] = [
-            Spotlight(id: "conference", icon: "person.2.wave.2", title: "Record your meetings",
-                      subtitle: "Capture your mic and the call's audio, with speaker labels.",
-                      cta: "Open Conference", notification: .whispOpenConference),
-            Spotlight(id: "files", icon: "doc.text", title: "Transcribe audio & video",
-                      subtitle: "Drop a file on Home — the transcript lands in Files.",
-                      cta: "Open Files", notification: .whispOpenFiles),
-            Spotlight(id: "dictate", icon: "mic.fill", title: "Dictate anywhere",
-                      subtitle: "Press \(hotkeyInline) to type with your voice in any app.",
-                      cta: "Shortcuts", notification: .whispOpenSettings),
-            Spotlight(id: "power", icon: "wand.and.stars", title: "Make whisp sound like you",
-                      subtitle: "Give each app its own writing style.",
-                      cta: "Set up", notification: .whispOpenPowerMode),
-        ]
-        if !cloudKeyConfigured {
-            items.append(Spotlight(id: "groq", icon: "cloud.fill", title: "Smarter formatting",
-                                   subtitle: "Connect a key for Email, Message & Code modes.",
-                                   cta: "Open Settings", notification: .whispOpenSettings))
+    private var engineName: String {
+        switch TranscriptionBackendID(rawValue: transcriptionEngine) {
+        case .nativeSpeech: "Apple Speech"
+        case .fluidAudioParakeet: "Parakeet"
+        case .whisper: "WhisperKit"
+        case .whisperCpp: "whisper.cpp"
+        case nil: String(localized: "Auto")
         }
-        return items
     }
 
-    private var heroCard: some View {
-        let items = spotlights
-        let item = items[min(spotlightIndex, items.count - 1)]
-        return Button {
-            NotificationCenter.default.post(name: item.notification, object: nil)
-        } label: {
-            ZStack(alignment: .bottomTrailing) {
-                HStack(alignment: .center, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label(item.title, systemImage: item.icon)
-                            .labelStyle(.titleOnly)
-                            .font(.geist(size: 26, weight: .semibold)).kerning(-0.4)
-                            .foregroundStyle(.white)
-                        Text(item.subtitle)
-                            .font(.title3).foregroundStyle(.white.opacity(0.72))
-                        HStack(spacing: 7) {
-                            Image(systemName: item.icon).font(.subheadline.weight(.semibold))
-                            Text(item.cta).font(.body.weight(.semibold))
-                        }
-                        .foregroundStyle(Color(Fluid.ink))
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(.white, in: Capsule())
-                        .padding(.top, 6)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .id(item.id)
-                .transition(.opacity)
-
-                // Page dots
-                HStack(spacing: 5) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, _ in
-                        Circle().fill(.white.opacity(idx == spotlightIndex ? 0.95 : 0.35))
-                            .frame(width: 6, height: 6)
-                    }
+    private var statusLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Text("\(engineName) · on-device")
+            Button {
+                NotificationCenter.default.post(name: .whispOpenSettings, object: nil)
+            } label: {
+                if currentStyle == .raw {
+                    Text("Enhancement off")
+                } else {
+                    Text("\(effectiveCloud ? enhancementProvider.displayName : String(localized: "On-device cleanup")) · \(String(localized: String.LocalizationValue(currentStyle.name)))")
                 }
             }
-            .padding(24)
+            .buttonStyle(.borderless)
+            .help("Enhancement settings")
+            Text(DictationLanguage.summary(dictationLanguages))
+        }
+        .font(.callout)
+        .foregroundStyle(Theme.secondaryText)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Refresh the existing Local/Cloud status on provider/key changes and app activation.
+    private func refreshCloudKey() {
+        let key = (try? KeychainSecretStore().get(enhancementProvider.secretKey)) ?? nil
+        cloudKeyConfigured = !(key ?? "").isEmpty
+    }
+
+    // MARK: - Stats
+
+    private var statsRow: some View {
+        HStack(alignment: .top, spacing: 24) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(totalWords.formatted())
+                    .font(.title2.weight(.semibold).monospacedDigit())
+                Text("Total words")
+                    .font(.callout).foregroundStyle(Theme.secondaryText)
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.gradDusk, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
-            .fdShadowLg()
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(Int(summary.timeSavedMinutes)) min")
+                    .font(.title2.weight(.semibold).monospacedDigit())
+                Text("Time saved vs typing")
+                    .font(.callout).foregroundStyle(Theme.secondaryText)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(Int(summary.avgWPM))")
+                    .font(.title2.weight(.semibold).monospacedDigit())
+                Text("Words per minute")
+                    .font(.callout).foregroundStyle(Theme.secondaryText)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(HeroButtonStyle())
-        .pointingCursor()
-        .animation(.easeInOut(duration: 0.4), value: spotlightIndex)
-        .onReceive(spotlightTimer) { _ in
-            guard !reduceMotion else { return }
-            withAnimation { spotlightIndex = (spotlightIndex + 1) % items.count }
-        }
+        .foregroundStyle(Theme.primaryText)
     }
 
     // MARK: - Live recording feedback
@@ -298,8 +218,8 @@ struct DashboardView: View {
                     if let start = controller.recordingStartedAt {
                         TimelineView(.periodic(from: start, by: 1)) { ctx in
                             Text(Self.elapsed(from: start, to: ctx.date))
-                                .font(.geistMono(size: 15, weight: .semibold))
-                                .foregroundStyle(.red)
+                                .font(.callout.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(Theme.accent)
                         }
                     }
                     statusBadge
@@ -323,53 +243,60 @@ struct DashboardView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wispCard(padding: 16)
-        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     @ViewBuilder private func injectionStatus(_ outcome: InjectionOutcome) -> some View {
         switch outcome {
         case .inserted(let app):
             Label(app.map { "Inserted into \($0)" } ?? "Inserted", systemImage: "checkmark.circle.fill")
-                .font(.callout.weight(.medium)).foregroundStyle(.green)
+                .font(.callout.weight(.medium)).foregroundStyle(Theme.secondaryText)
         case .copiedToClipboard:
             Label("Copied — enable Accessibility to auto-insert", systemImage: "doc.on.clipboard")
-                .font(.callout.weight(.medium)).foregroundStyle(.orange)
+                .font(.callout.weight(.medium)).foregroundStyle(Theme.secondaryText)
         }
     }
 
     private var statusBadge: some View {
         let (text, color): (String, Color) = switch controller.state {
-        case .idle:         ("Ready", .green)
+        case .idle:         ("Ready", Theme.secondaryText)
         case .preparing:    ("Preparing…", Theme.accent)
-        case .recording:    (controller.isSpeaking ? "Listening…" : "Recording…", .red)
+        case .recording:    (controller.isSpeaking ? "Listening…" : "Recording…", Theme.accent)
         case .transcribing: ("Transcribing…", Theme.accent)
         case .injecting:    ("Inserting…", Theme.accent)
-        case .error(let m): (m, .orange)
+        case .error(let m): (m, Theme.secondaryText)
         }
         return Label(LocalizedStringKey(text), systemImage: "circle.fill")
             .font(.callout.weight(.semibold))
             .foregroundStyle(color)
-            .contentTransition(.opacity)
     }
 
-    // MARK: - Transcribe Files
+    // MARK: - Files
 
-    private var filesCard: some View {
+    private var filesAreTranscribing: Bool {
+        fileQueue.jobs.contains { job in
+            switch job.state {
+            case .queued, .running: true
+            case .done, .failed: false
+            }
+        }
+    }
+
+    private var filesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Transcribe Files")
+                Text(LocalizedStringKey(filesAreTranscribing ? "Transcribing" : "Files"))
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(Theme.primaryText)
                 Spacer()
-                GlassPillButton(title: "Add File", systemImage: "plus") { pickFiles() }
+                Button("Add file", systemImage: "plus", action: pickFiles)
+                    .buttonStyle(.bordered)
             }
 
             // Compact dropzone — smaller, especially while jobs are listed below.
             HStack(spacing: 10) {
                 Image(systemName: "icloud.and.arrow.up")
                     .font(.title2)
-                    .foregroundStyle(dropTargeted ? Theme.accent : Color(Fluid.clay300))
+                    .foregroundStyle(dropTargeted ? Theme.accent : Theme.mutedText)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Drag and drop a file here")
                         .font(.body.weight(.semibold))
@@ -386,11 +313,9 @@ struct DashboardView: View {
                         in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
-                    .strokeBorder(dropTargeted ? Theme.accent : Color(Fluid.clay300).opacity(0.7),
+                    .strokeBorder(dropTargeted ? Theme.accent : Theme.hairlineStrong,
                                   style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
             )
-            .scaleEffect(dropTargeted ? 1.01 : 1)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: dropTargeted)
 
             if !fileQueue.jobs.isEmpty {
                 VStack(spacing: 0) {
@@ -401,13 +326,12 @@ struct DashboardView: View {
                 }
             }
         }
-        .wispCard(padding: 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        // Drop anywhere on the card, not just the compact strip — a small strip is an easy miss.
+        // Keep the whole section as a drop target, including the queue rows.
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             loadURLs(from: providers); return true
         }
-        .animation(.default, value: fileQueue.jobs)
     }
 
     @ViewBuilder private func jobRow(_ job: TranscriptionJob) -> some View {
@@ -424,7 +348,7 @@ struct DashboardView: View {
                         }
                         .foregroundStyle(Theme.accent)
                     }
-                    .buttonStyle(.plain).pointingCursor().help("Open transcription")
+                    .buttonStyle(.borderless).help("Open transcription")
                 } else {
                     Text(job.url.lastPathComponent)
                         .font(.body.weight(.medium))
@@ -434,7 +358,7 @@ struct DashboardView: View {
                 jobBadge(job.state)
                 if isDone {
                     Button { fileQueue.remove(job.id) } label: { Image(systemName: "xmark").font(.caption) }
-                        .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor().help("Dismiss")
+                        .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText).help("Dismiss")
                 }
             }
             if case .running(let progress) = job.state {
@@ -442,7 +366,7 @@ struct DashboardView: View {
                     HStack {
                         Text(job.stage).font(.subheadline).foregroundStyle(Theme.secondaryText)
                         Spacer()
-                        Button("Отменить") { fileQueue.remove(job.id) }.buttonStyle(.plain)
+                        Button("Cancel") { fileQueue.remove(job.id) }.buttonStyle(.borderless)
                     }
                 }
                 if job.mode == .speakers && progress == 0 {
@@ -453,267 +377,60 @@ struct DashboardView: View {
             }
             if case .failed(let error) = job.state {
                 HStack(alignment: .top, spacing: 8) {
-                    Text(error).font(.subheadline).foregroundStyle(.red.opacity(0.85)).lineLimit(2)
+                    Text(error).font(.subheadline).foregroundStyle(Theme.secondaryText).lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Retry") { fileQueue.retry(job.id) }
                         .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
-                        .buttonStyle(.plain).pointingCursor()
+                        .buttonStyle(.borderless)
                     Button { fileQueue.remove(job.id) } label: { Image(systemName: "xmark").font(.caption) }
-                        .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
+                        .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText)
                 }
             }
         }
         .padding(.vertical, 10)
-        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
-    // MARK: - Recent (grouped by date)
+    // MARK: - Today
 
-    private var recentSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private var recentToday: [Transcription] {
+        transcriptions.prefix(3).filter { Calendar.current.isDate($0.createdAt, inSameDayAs: currentDay) }
+    }
+
+    private var todaySection: some View {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Button {
-                    withAnimation(.easeOut(duration: 0.2)) { recentCollapsed.toggle() }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("Recent")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(Theme.primaryText)
-                        Image(systemName: "chevron.down")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.secondaryText)
-                            .rotationEffect(.degrees(recentCollapsed ? -90 : 0))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).pointingCursor()
-                .help(recentCollapsed ? "Show recent" : "Hide recent")
+                Text("Today")
+                    .font(.title2.weight(.semibold)).foregroundStyle(Theme.primaryText)
                 Spacer()
-                Button {
+                Button("Show all history") {
                     NotificationCenter.default.post(name: .whispOpenHistory, object: nil)
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("View all").font(.body.weight(.medium))
-                        Image(systemName: "arrow.right").font(.subheadline.weight(.semibold))
-                    }
-                    .foregroundStyle(Theme.accent)
                 }
-                .buttonStyle(.plain).pointingCursor()
+                .buttonStyle(.borderless).foregroundStyle(Theme.accent)
             }
-            .padding(.bottom, 4)
-
-            if !recentCollapsed {
-                if transcriptions.isEmpty {
-                    Text("No transcriptions yet — press \(hotkeyInline) and start talking.")
-                        .font(.title3)
-                        .foregroundStyle(Theme.secondaryText)
-                        .padding(.vertical, 8)
-                } else {
-                    ForEach(groupedRecent, id: \.key) { group in
-                        DateOverline(text: group.label)
-                            .padding(.top, 10).padding(.bottom, 2)
-                        VStack(spacing: 0) {
-                            ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
-                                if idx > 0 { Divider().overlay(Theme.hairline) }
-                                RecentRow(date: item.createdAt, text: item.text)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.default, value: transcriptions.count)
-    }
-
-    private struct RecentGroup { let key: Date; let label: String; let items: [Transcription] }
-
-    private var groupedRecent: [RecentGroup] {
-        let cal = Calendar.current
-        let recent = Array(transcriptions.prefix(3))
-        let grouped = Dictionary(grouping: recent) { cal.startOfDay(for: $0.createdAt) }
-        return grouped.keys.sorted(by: >).map { day in
-            RecentGroup(key: day, label: Self.overlineFormatter.string(from: day),
-                        items: (grouped[day] ?? []).sorted { $0.createdAt > $1.createdAt })
-        }
-    }
-
-    // MARK: - Right rail: stats
-
-    private var statsPanel: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 14) {
-                StatFigure(value: totalWords.formatted(), unit: "total words", size: 30)
-                StatFigure(value: "\(Int(summary.avgWPM))", unit: "wpm", size: 22)
-                weekStreakRow
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wispCard(padding: 20)
-    }
-
-    // MARK: - Week streak
-
-    private struct DayDot: Identifiable {
-        let id: Int
-        let label: String
-        let isUsed: Bool
-        let isToday: Bool
-        let isFuture: Bool
-    }
-
-    /// Mon→Sun dots for the current week: filled when dictated that day; today is
-    /// ringed-but-empty until it's used.
-    private var weekDots: [DayDot] {
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
-        let weekday = cal.component(.weekday, from: today)   // Sun=1 … Sat=7
-        let sinceMonday = (weekday + 5) % 7                  // Mon=0 … Sun=6
-        let monday = cal.date(byAdding: .day, value: -sinceMonday, to: today) ?? today
-        let used = Set(transcriptions.map { cal.startOfDay(for: $0.createdAt) })
-        let labels = ["M", "T", "W", "T", "F", "S", "S"]     // Monday-first
-        return (0..<7).map { i in
-            let day = cal.date(byAdding: .day, value: i, to: monday) ?? monday
-            return DayDot(id: i, label: labels[i],
-                          isUsed: used.contains(day),
-                          isToday: day == today,
-                          isFuture: day > today)
-        }
-    }
-
-    private var weekStreakRow: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("this week")
-                .font(.callout)
-                .foregroundStyle(Theme.mutedText)
-            HStack(spacing: 0) {
-                ForEach(weekDots) { dot in
-                    VStack(spacing: 6) {
-                        ZStack {
-                            Circle()
-                                .fill(dot.isUsed ? Theme.accent : Color.clear)
-                                .overlay(
-                                    Circle().strokeBorder(
-                                        dot.isToday ? Theme.accent : Theme.hairlineStrong,
-                                        lineWidth: dot.isToday && !dot.isUsed ? 2 : 1))
-                                .frame(width: 22, height: 22)
-                            if dot.isUsed {
-                                Image(systemName: "checkmark")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                        .opacity(dot.isFuture ? 0.4 : 1)
-                        Text(dot.label)
-                            .font(.caption.weight(dot.isToday ? .semibold : .regular).monospacedDigit())
-                            .foregroundStyle(dot.isToday ? Theme.primaryText : Theme.mutedText)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            }
-        }
-    }
-
-    // MARK: - Enhancement status
-
-    /// Cloud actually runs only when a key is connected AND the user hasn't forced Local.
-    private var effectiveCloud: Bool { !forceLocalEnhancement && cloudKeyConfigured }
-
-    /// Lets the user switch which tool processes their dictation — on-device cleanup (Local) or the
-    /// configured cloud provider (Cloud) — not just see it.
-    private var enhancementCard: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 7) {
-                Image(systemName: effectiveCloud ? "cloud.fill" : "cpu")
-                    .font(.body).foregroundStyle(effectiveCloud ? .green : Theme.accent)
-                Text("Enhancement")
-                    .font(.body.weight(.semibold)).foregroundStyle(Theme.primaryText)
-                Spacer()
-                Circle().fill(effectiveCloud ? .green : Theme.mutedText.opacity(0.5)).frame(width: 7, height: 7)
-            }
-
-            HStack(spacing: 3) {
-                enhancementTab("Local", active: forceLocalEnhancement) { forceLocalEnhancement = true }
-                enhancementTab("Cloud", active: !forceLocalEnhancement) { forceLocalEnhancement = false }
-            }
-            .padding(3)
-            .background(Theme.groupBG, in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
-
-            if forceLocalEnhancement {
-                Text("On-device cleanup.")
-                    .font(.subheadline).foregroundStyle(Theme.mutedText)
-            } else if cloudKeyConfigured {
-                Text("\(enhancementProvider.displayName) · connected")
-                    .font(.subheadline).foregroundStyle(Theme.secondaryText)
+            if recentToday.isEmpty {
+                Text("No dictations today. Use your shortcut to start talking.")
+                    .font(.callout).foregroundStyle(Theme.secondaryText)
             } else {
-                Button {
-                    NotificationCenter.default.post(name: .whispOpenSettings, object: nil)
-                } label: {
-                    Text("No key — add one in Settings → AI")
-                        .font(.subheadline).foregroundStyle(.orange)
-                }
-                .buttonStyle(.plain).pointingCursor()
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .wispCard(padding: 16)
-    }
-
-    private func enhancementTab(_ title: LocalizedStringKey, active: Bool, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(active ? Theme.primaryText : Theme.secondaryText)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(active ? Theme.cardBG : Color.clear,
-                            in: RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous))
-                .overlay {
-                    if active {
-                        RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous).stroke(Theme.hairline)
+                VStack(spacing: 0) {
+                    ForEach(Array(recentToday.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { Divider().overlay(Theme.hairline) }
+                        RecentRow(date: item.createdAt, text: item.text, appBundleID: item.appBundleID)
                     }
                 }
-        }
-        .buttonStyle(.plain).pointingCursor()
-    }
-
-    // MARK: - Hotkeys hint
-
-    private var hotkeysCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 7) {
-                Image(systemName: "command").font(.callout).foregroundStyle(Theme.accent)
-                Text("Shortcuts").font(.body.weight(.semibold)).foregroundStyle(Theme.primaryText)
             }
-            hotkeyHintRow("Dictate", caps: hotkeyKeycaps)
-            hotkeyHintRow("Record meeting", caps: Self.keycaps(keyCode: conferenceHotkeyKeyCode, modifiers: conferenceHotkeyModifiers))
-            hotkeyHintRow("Attach file", caps: Self.keycaps(keyCode: filePickerHotkeyKeyCode, modifiers: filePickerHotkeyModifiers))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wispCard(padding: 16)
     }
 
-    private func hotkeyHintRow(_ label: LocalizedStringKey, caps: [String]) -> some View {
-        HStack(spacing: 8) {
-            Text(label).font(.callout).foregroundStyle(Theme.secondaryText)
-            Spacer(minLength: 8)
-            HStack(spacing: 4) {
-                ForEach(Array(caps.enumerated()), id: \.offset) { idx, cap in
-                    if idx > 0 { Text("+").font(.caption).foregroundStyle(Theme.mutedText) }
-                    HotkeyChip(label: cap)
-                }
-            }
-        }
-    }
-
-    // MARK: - Accessibility banner
+    // MARK: - Accessibility
 
     private var accessibilityBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(Theme.secondaryText)
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Accessibility is off")
-                    .font(.title3.weight(.semibold)).foregroundStyle(Theme.primaryText)
+                    .font(.callout.weight(.semibold)).foregroundStyle(Theme.primaryText)
                 Text("whisp can't insert text into other apps until you enable it.")
                     .font(.callout).foregroundStyle(Theme.secondaryText)
             }
@@ -722,11 +439,9 @@ struct DashboardView: View {
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                     NSWorkspace.shared.open(url)
                 }
-            }.pointingCursor()
+            }
+            .buttonStyle(.bordered)
         }
-        .padding(14)
-        .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).stroke(.orange.opacity(0.25)))
     }
 
     // MARK: - Helpers
@@ -735,12 +450,6 @@ struct DashboardView: View {
         let total = max(0, Int(now.timeIntervalSince(start)))
         return String(format: "%d:%02d", total / 60, total % 60)
     }
-
-    private static let overlineFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "MMMM d, yyyy"
-        return f
-    }()
 
     private func pickFiles() {
         let panel = NSOpenPanel()
@@ -769,56 +478,50 @@ struct DashboardView: View {
         switch state {
         case .queued:           Text("Queued").font(.subheadline).foregroundStyle(Theme.mutedText)
         case .running(let p):   Text("\(Int(p * 100))%").font(.subheadline.monospacedDigit()).foregroundStyle(Theme.accent)
-        case .done:             Label("Done", systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(.green)
-        case .failed:           Label("Failed", systemImage: "xmark.circle.fill").font(.subheadline).foregroundStyle(.red)
+        case .done:             Label("Done", systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(Theme.secondaryText)
+        case .failed:           Label("Failed", systemImage: "xmark.circle.fill").font(.subheadline).foregroundStyle(Theme.secondaryText)
         }
-    }
-}
-
-// MARK: - Sub-views
-
-/// Slight press-scale for the hero card.
-private struct HeroButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
 private struct RecentRow: View {
     let date: Date
     let text: String
-    @State private var hovering = false
+    let appBundleID: String?
+
+    private var sourceAppName: String {
+        guard let appBundleID else { return String(localized: "Unknown app") }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appBundleID) else {
+            return appBundleID
+        }
+        return FileManager.default.displayName(atPath: url.path)
+            .replacingOccurrences(of: ".app", with: "")
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             Text(date, format: .dateTime.hour().minute())
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(Theme.mutedText)
-                .frame(width: 62, alignment: .leading)
+                .frame(minWidth: 62, alignment: .leading)
 
-            Text(text)
-                .font(.title3)
-                .foregroundStyle(Theme.primaryText)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if hovering {
-                Button { copy() } label: {
-                    Image(systemName: "doc.on.doc").font(.subheadline)
-                }
-                .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
-                .transition(.opacity)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(text)
+                    .font(.body).foregroundStyle(Theme.primaryText)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(sourceAppName)
+                    .font(.callout).foregroundStyle(Theme.secondaryText)
             }
+
+            Button(action: copy) {
+                Image(systemName: "doc.on.doc")
+            }
+            .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText)
+            .help("Copy dictation")
+            .accessibilityLabel("Copy dictation")
         }
-        .padding(.vertical, 11)
-        .padding(.horizontal, 4)
-        .contentShape(Rectangle())
-        .background(hovering ? Theme.selection : .clear,
-                    in: RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous))
-        .animation(.easeOut(duration: 0.14), value: hovering)
-        .onHover { hovering = $0 }
+        .padding(.vertical, 12)
     }
 
     private func copy() {

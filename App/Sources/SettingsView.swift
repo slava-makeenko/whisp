@@ -400,13 +400,18 @@ struct SettingsView: View {
     private var currentStyle: EnhancementStyle { EnhancementStyle(rawValue: enhancementStyle) ?? .auto }
 
     /// Cloud enhancement is "Active" only when the selected provider has a key AND the user hasn't
-    /// switched to Local (the dashboard Local/Cloud toggle). Otherwise everything runs on-device.
+    /// switched to Local. Otherwise everything runs on-device.
     private var cloudActive: Bool { !apiKey.isEmpty && !forceLocalEnhancement }
 
     private var aiContent: some View {
         Form {
             // Status + local cleanup
             Section {
+                Picker("Enhancement", selection: $forceLocalEnhancement) {
+                    Text("Local").tag(true)
+                    Text("Cloud").tag(false)
+                }
+                .pickerStyle(.segmented)
                 LabeledContent {
                     if cloudActive {
                         Label("Active", systemImage: "checkmark.circle.fill")
