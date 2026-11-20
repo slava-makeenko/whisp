@@ -28,9 +28,13 @@ struct DashboardView: View {
     @State private var currentDay = Date()
 
     private var summary: MetricsSummary { MetricsSummary.from(metrics) }
-    private var totalWords: Int {
-        transcriptions.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
+    private var wordsThisWeek: Int {
+        Self.wordsThisWeek(
+            transcriptions.map { (date: $0.createdAt, words: $0.text.split(whereSeparator: \.isWhitespace).count) },
+            on: currentDay
+        )
     }
+    private var dayStreak: Int { Self.dayStreak(transcriptions.map(\.createdAt), through: currentDay) }
 
     var body: some View {
         ScrollView {
@@ -45,9 +49,11 @@ struct DashboardView: View {
                 filesSection
                 todaySection
             }
-            .frame(maxWidth: 720, alignment: .leading)
-            .padding(32)
-            .frame(maxWidth: .infinity, alignment: .top)
+            .frame(maxWidth: 760, alignment: .leading)
+            .padding(.horizontal, 40)
+            .padding(.top, 24)
+            .padding(.bottom, 28)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollContentBackground(.hidden)
         .background(Theme.windowBG)
@@ -75,7 +81,7 @@ struct DashboardView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Ready when you are")
-                .font(.geist(size: 26, weight: .semibold))
+                .font(.title.weight(.semibold))
                 .foregroundStyle(Theme.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -154,23 +160,36 @@ struct DashboardView: View {
     }
 
     private var statusLine: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-            Text("\(engineName) · on-device")
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Circle().fill(Color.green).frame(width: 6, height: 6)
+                Text("\(engineName) · on-device")
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
             Button {
                 NotificationCenter.default.post(name: .whispOpenSettings, object: nil)
             } label: {
-                if currentStyle == .raw {
-                    Text("Enhancement off")
-                } else {
-                    Text("\(effectiveCloud ? enhancementProvider.displayName : String(localized: "On-device cleanup")) · \(String(localized: String.LocalizationValue(currentStyle.name)))")
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkle").foregroundStyle(Theme.accent)
+                    if currentStyle == .raw {
+                        Text("Enhancement off")
+                    } else {
+                        Text("\(effectiveCloud ? enhancementProvider.displayName : String(localized: "On-device cleanup")) · \(String(localized: String.LocalizationValue(currentStyle.name)))")
+                    }
                 }
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .contentShape(Capsule())
+                .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.plain)
             .help("Enhancement settings")
             Text(DictationLanguage.summary(dictationLanguages))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
         }
         .font(.callout)
-        .foregroundStyle(Theme.secondaryText)
+        .foregroundStyle(Theme.primaryText)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -183,30 +202,24 @@ struct DashboardView: View {
     // MARK: - Stats
 
     private var statsRow: some View {
-        HStack(alignment: .top, spacing: 24) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(totalWords.formatted())
-                    .font(.title2.weight(.semibold).monospacedDigit())
-                Text("Total words")
-                    .font(.callout).foregroundStyle(Theme.secondaryText)
+        VStack(alignment: .leading, spacing: 20) {
+            Divider().overlay(Theme.hairline)
+            HStack(alignment: .top, spacing: 40) {
+                stat(Text(wordsThisWeek.formatted()), caption: "words this week")
+                stat(Text("\(Int(summary.timeSavedMinutes)) min"), caption: "saved vs. typing")
+                stat(Text("\(Int(summary.avgWPM))"), caption: "words per minute")
+                stat(Text("\(dayStreak) days"), caption: "in a row")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(Int(summary.timeSavedMinutes)) min")
-                    .font(.title2.weight(.semibold).monospacedDigit())
-                Text("Time saved vs typing")
-                    .font(.callout).foregroundStyle(Theme.secondaryText)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(Int(summary.avgWPM))")
-                    .font(.title2.weight(.semibold).monospacedDigit())
-                Text("Words per minute")
-                    .font(.callout).foregroundStyle(Theme.secondaryText)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Divider().overlay(Theme.hairline)
         }
         .foregroundStyle(Theme.primaryText)
+    }
+
+    private func stat(_ value: Text, caption: LocalizedStringKey) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            value.font(.title.weight(.semibold).monospacedDigit())
+            Text(caption).font(.callout).foregroundStyle(Theme.secondaryText)
+        }
     }
 
     // MARK: - Live recording feedback
@@ -272,55 +285,35 @@ struct DashboardView: View {
 
     // MARK: - Files
 
-    private var filesAreTranscribing: Bool {
-        fileQueue.jobs.contains { job in
-            switch job.state {
-            case .queued, .running: true
-            case .done, .failed: false
-            }
-        }
-    }
-
     private var filesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(LocalizedStringKey(filesAreTranscribing ? "Transcribing" : "Files"))
-                    .font(.title2.weight(.semibold))
+                Text(LocalizedStringKey(fileQueue.jobs.isEmpty ? "Files" : "Transcribing"))
+                    .font(.headline)
                     .foregroundStyle(Theme.primaryText)
                 Spacer()
                 Button("Add file", systemImage: "plus", action: pickFiles)
                     .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
             }
 
-            // Compact dropzone — smaller, especially while jobs are listed below.
-            HStack(spacing: 10) {
-                Image(systemName: "icloud.and.arrow.up")
-                    .font(.title2)
-                    .foregroundStyle(dropTargeted ? Theme.accent : Theme.mutedText)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Drag and drop a file here")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Theme.primaryText)
-                    Text("Audio (.mp3, .wav, .m4a…) and video (.mp4, .mov…)")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.mutedText)
-                }
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 12).padding(.horizontal, 14)
-            .background(dropTargeted ? Theme.accentSoft : Color.clear,
-                        in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
-                    .strokeBorder(dropTargeted ? Theme.accent : Theme.hairlineStrong,
-                                  style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
-            )
-
-            if !fileQueue.jobs.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(fileQueue.jobs.enumerated()), id: \.element.id) { idx, job in
-                        if idx > 0 { Divider().overlay(Theme.hairline) }
+            if fileQueue.jobs.isEmpty {
+                Text("Drop audio or video here, or Add file")
+                    .font(.callout)
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Theme.accentSoft.opacity(dropTargeted ? 1 : 0),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(dropTargeted ? Theme.accent : Theme.hairline,
+                                          style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
+                    )
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(fileQueue.jobs) { job in
                         jobRow(job)
                     }
                 }
@@ -328,6 +321,12 @@ struct DashboardView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        .overlay {
+            if dropTargeted && !fileQueue.jobs.isEmpty {
+                RoundedRectangle(cornerRadius: 10).stroke(Theme.accent, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
         // Keep the whole section as a drop target, including the queue rows.
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             loadURLs(from: providers); return true
@@ -335,6 +334,54 @@ struct DashboardView: View {
     }
 
     @ViewBuilder private func jobRow(_ job: TranscriptionJob) -> some View {
+        if case .running(let progress) = job.state {
+            runningJobRow(job, progress: progress)
+        } else {
+            inactiveJobRow(job)
+        }
+    }
+
+    private func runningJobRow(_ job: TranscriptionJob, progress: Double) -> some View {
+        let progress = min(1, max(0, progress))
+        return HStack(spacing: 12) {
+            Image(systemName: "waveform").foregroundStyle(Theme.accent)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text(job.url.lastPathComponent)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Text(job.mode == .speakers ? job.stage : String(localized: "Transcribing"))
+                        .font(.callout).foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                GeometryReader { geometry in
+                    Capsule().fill(Theme.hairline)
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(Theme.accent)
+                                .frame(width: geometry.size.width * CGFloat(progress))
+                        }
+                }
+                .frame(height: 4)
+                .accessibilityLabel("Transcribing")
+                .accessibilityValue("\(Int(progress * 100))%")
+            }
+            Text("\(Int(progress * 100))%")
+                .font(.callout.monospacedDigit()).foregroundStyle(Theme.secondaryText)
+            Button { fileQueue.remove(job.id) } label: {
+                Image(systemName: "xmark").font(.caption)
+            }
+            .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText)
+            .help("Cancel").accessibilityLabel("Cancel")
+        }
+        .padding(12)
+        .background(Theme.cardBG, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.hairline, lineWidth: 1))
+    }
+
+    @ViewBuilder private func inactiveJobRow(_ job: TranscriptionJob) -> some View {
         let isDone = { if case .done = job.state { return true } else { return false } }()
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -359,20 +406,6 @@ struct DashboardView: View {
                 if isDone {
                     Button { fileQueue.remove(job.id) } label: { Image(systemName: "xmark").font(.caption) }
                         .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText).help("Dismiss")
-                }
-            }
-            if case .running(let progress) = job.state {
-                if job.mode == .speakers {
-                    HStack {
-                        Text(job.stage).font(.subheadline).foregroundStyle(Theme.secondaryText)
-                        Spacer()
-                        Button("Cancel") { fileQueue.remove(job.id) }.buttonStyle(.borderless)
-                    }
-                }
-                if job.mode == .speakers && progress == 0 {
-                    ProgressView().controlSize(.small)
-                } else {
-                    ProgressView(value: progress).progressViewStyle(.linear).tint(Theme.accent)
                 }
             }
             if case .failed(let error) = job.state {
@@ -400,12 +433,13 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Today")
-                    .font(.title2.weight(.semibold)).foregroundStyle(Theme.primaryText)
+                    .font(.headline).foregroundStyle(Theme.primaryText)
                 Spacer()
                 Button("Show all history") {
                     NotificationCenter.default.post(name: .whispOpenHistory, object: nil)
                 }
-                .buttonStyle(.borderless).foregroundStyle(Theme.accent)
+                .buttonStyle(.plain).foregroundStyle(Theme.accent)
+                .font(.callout.weight(.semibold))
             }
             if recentToday.isEmpty {
                 Text("No dictations today. Use your shortcut to start talking.")
@@ -445,6 +479,26 @@ struct DashboardView: View {
     }
 
     // MARK: - Helpers
+
+    private static func wordsThisWeek(_ records: [(date: Date, words: Int)], on date: Date,
+                                      calendar: Calendar = .current) -> Int {
+        guard let week = calendar.dateInterval(of: .weekOfYear, for: date) else { return 0 }
+        return records.reduce(0) { total, record in
+            total + (record.date >= week.start && record.date < week.end ? record.words : 0)
+        }
+    }
+
+    private static func dayStreak(_ dates: [Date], through date: Date, calendar: Calendar = .current) -> Int {
+        let days = Set(dates.map { calendar.startOfDay(for: $0) })
+        var day = calendar.startOfDay(for: date)
+        var count = 0
+        while days.contains(day) {
+            count += 1
+            guard let previous = calendar.date(byAdding: .day, value: -1, to: day) else { break }
+            day = previous
+        }
+        return count
+    }
 
     private static func elapsed(from start: Date, to now: Date) -> String {
         let total = max(0, Int(now.timeIntervalSince(start)))
@@ -503,25 +557,22 @@ private struct RecentRow: View {
             Text(date, format: .dateTime.hour().minute())
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(Theme.mutedText)
-                .frame(minWidth: 62, alignment: .leading)
+                .frame(width: 52, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(text)
-                    .font(.body).foregroundStyle(Theme.primaryText)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(sourceAppName)
-                    .font(.callout).foregroundStyle(Theme.secondaryText)
-            }
-
-            Button(action: copy) {
-                Image(systemName: "doc.on.doc")
-            }
-            .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText)
-            .help("Copy dictation")
-            .accessibilityLabel("Copy dictation")
+            Text(text)
+                .font(.body).foregroundStyle(Theme.primaryText)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 0)
+            Text(sourceAppName)
+                .font(.callout).foregroundStyle(Theme.secondaryText)
+                .lineLimit(1)
+                .frame(maxWidth: 100, alignment: .trailing)
         }
         .padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2, perform: copy)
+        .contextMenu { Button("Copy", action: copy) }
     }
 
     private func copy() {

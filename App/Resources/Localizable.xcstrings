@@ -2,6 +2,12 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "words this week" : {"localizations" : {"ru" : {"stringUnit" : {"state" : "translated", "value" : "слов за неделю"}}}},
+    "saved vs. typing" : {"localizations" : {"ru" : {"stringUnit" : {"state" : "translated", "value" : "сэкономлено на наборе"}}}},
+    "words per minute" : {"localizations" : {"ru" : {"stringUnit" : {"state" : "translated", "value" : "слов в минуту"}}}},
+    "in a row" : {"localizations" : {"ru" : {"stringUnit" : {"state" : "translated", "value" : "подряд"}}}},
+    "Drop audio or video here, or Add file" : {"localizations" : {"ru" : {"stringUnit" : {"state" : "translated", "value" : "Перетащи сюда аудио или видео либо нажми «Добавить файл»"}}}},
+    "%lld days" : {"localizations" : {"en" : {"variations" : {"plural" : {"one" : {"stringUnit" : {"state" : "translated", "value" : "%lld day"}}, "other" : {"stringUnit" : {"state" : "translated", "value" : "%lld days"}}}}}, "ru" : {"variations" : {"plural" : {"one" : {"stringUnit" : {"state" : "translated", "value" : "%lld день"}}, "few" : {"stringUnit" : {"state" : "translated", "value" : "%lld дня"}}, "many" : {"stringUnit" : {"state" : "translated", "value" : "%lld дней"}}, "other" : {"stringUnit" : {"state" : "translated", "value" : "%lld дня"}}}}}}},
     "Stop recording" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Остановить запись" } } } },
     "Unmute microphone" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Включить микрофон" } } } },
     "Mute microphone" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Выключить микрофон" } } } },

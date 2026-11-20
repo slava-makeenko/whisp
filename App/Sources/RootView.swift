@@ -54,8 +54,14 @@ struct RootView: View {
                 Button(action: controller.toggle) {
                     Label(LocalizedStringKey(controller.state == .recording ? "Stop" : "Dictate"),
                           systemImage: controller.state == .recording ? "stop.fill" : "mic.fill")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.windowBG)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Theme.accent, in: Capsule())
                 }
-                .buttonStyle(.glassProminent)
+                .labelStyle(.titleAndIcon)
+                .buttonStyle(.plain)
             }
         }
         .tint(Theme.accent)
@@ -81,19 +87,27 @@ struct RootView: View {
     // MARK: - Sidebar
 
     private var sidebar: some View {
-        List(selection: $selection) {
+        List {
             SwiftUI.Section("Library") {
                 ForEach([Section.dashboard, .history, .files, .conference]) { section in
-                    Label(LocalizedStringKey(section.title), systemImage: section.symbol)
-                        .tag(section)
+                    sidebarRow(section)
                 }
             }
             SwiftUI.Section("Setup") {
-                Label(LocalizedStringKey(Section.powerMode.title), systemImage: Section.powerMode.symbol)
-                    .tag(Section.powerMode)
+                sidebarRow(.powerMode)
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .background(Theme.cardBG)
+        .onMoveCommand { direction in
+            guard let index = Section.allCases.firstIndex(of: selectedSection) else { return }
+            switch direction {
+            case .up: selection = Section.allCases[max(0, index - 1)]
+            case .down: selection = Section.allCases[min(Section.allCases.count - 1, index + 1)]
+            default: break
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             UpdateSidebarCard(status: updater.status) {
                 updater.installUpdate()
@@ -101,6 +115,33 @@ struct RootView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
         }
+    }
+
+    private func sidebarRow(_ section: Section) -> some View {
+        Button {
+            selection = section
+        } label: {
+            Label {
+                Text(LocalizedStringKey(section.title))
+                    .foregroundStyle(Theme.primaryText)
+            } icon: {
+                Image(systemName: section.symbol)
+                    .symbolRenderingMode(.monochrome)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listItemTint(Theme.accent)
+        .accessibilityAddTraits(selectedSection == section ? [.isSelected] : [])
+        .listRowBackground(
+            ZStack {
+                Color.clear
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Theme.accent.opacity(selectedSection == section ? 0.22 : 0))
+                    .padding(.horizontal, 8)
+            }
+        )
     }
 
     // MARK: - Detail
@@ -125,16 +166,10 @@ private struct UpdateSidebarCard: View {
     var body: some View {
         if status.isSidebarVisible, let message = status.sidebarMessage {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: icon)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 18)
-                    Text(message)
-                        .font(.callout.weight(.medium).monospacedDigit())
-                        .foregroundStyle(Theme.primaryText)
-                        .lineLimit(2)
-                }
+                Text(message)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .lineLimit(2)
 
                 if case .downloading(let progress) = status {
                     ProgressView(value: progress)
@@ -153,7 +188,7 @@ private struct UpdateSidebarCard: View {
                 if let actionTitle = status.actionTitle {
                     Button(actionTitle, action: install)
                         .font(.callout.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.onAccent)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .frame(maxWidth: .infinity)
@@ -164,16 +199,6 @@ private struct UpdateSidebarCard: View {
             .padding(10)
             .background(Theme.cardBG, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.hairline))
-        }
-    }
-
-    private var icon: String {
-        switch status {
-        case .downloading: "arrow.down.circle.fill"
-        case .extracting: "archivebox.fill"
-        case .readyToInstall: "arrow.triangle.2.circlepath.circle.fill"
-        case .installing: "gearshape.2.fill"
-        default: "sparkles"
         }
     }
 }

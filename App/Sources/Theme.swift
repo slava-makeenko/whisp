@@ -75,6 +75,7 @@ enum Theme {
 
     // Accent / utilities
     static let accent = paletteColor { $0.accent }
+    static let onAccent = paletteColor { $0.onAccent }
     static var accentSoft: Color { accent.opacity(0.12) }
     /// Palette highlight — keycaps & progress fill.
     static let peach    = paletteColor { $0.highlight }
@@ -267,19 +268,14 @@ struct WispMenuPicker<Value: Hashable>: View {
     }
 }
 
-/// Keycap chip — peach fill, inset bottom edge, Geist Mono. Used for hotkeys.
+/// Compact peach keycap used by the Home shortcut hint.
 struct HotkeyChip: View {
     let label: String
     var body: some View {
         Text(label)
-            .font(.geistMono(size: 13, weight: .semibold))
-            .foregroundStyle(Color(Fluid.ink))
-            .padding(.horizontal, 9).padding(.vertical, 4)
-            .background(Theme.peach, in: RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous)
-                    .strokeBorder(Color(Fluid.peach500).opacity(0.55), lineWidth: 1)
-                    .mask(LinearGradient(colors: [.clear, .black], startPoint: .center, endPoint: .bottom))
-            )
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(Theme.peachInk)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Theme.peach, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
 }
