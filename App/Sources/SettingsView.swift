@@ -8,8 +8,7 @@ import WhispInput
 import WhispLLM
 import WhispASR
 
-/// Wispr-Flow-style settings: a category sidebar on the left, a serif title + grouped cards on the
-/// right. Each row is "title + description … control". Adapted to whisp's own features.
+/// Native macOS settings with a grouped form for each category.
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var updater: UpdaterController
@@ -84,21 +83,13 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            categoryTabBar
-            Divider().overlay(Theme.hairline)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
-                    content
-                }
-                .padding(.horizontal, 34).padding(.bottom, 34).padding(.top, 32)
-                .frame(maxWidth: 760, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        TabView(selection: $category) {
+            ForEach(SettingsCategory.allCases) { cat in
+                content(for: cat)
+                    .tabItem { Label(cat.title, systemImage: cat.symbol) }
+                    .tag(cat)
             }
-            .background(Theme.windowBG)
-            .scrollContentBackground(.hidden)
         }
-        .background(Theme.windowBG)
         .onAppear {
             apiKey = ((try? keychain.get(enhancementProvider.secretKey)) ?? nil) ?? ""
             licenseKey = ((try? keychain.get(.licenseKey)) ?? nil) ?? ""
@@ -106,33 +97,9 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Category tab bar
-
-    private var categoryTabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(SettingsCategory.allCases) { cat in
-                SettingsCategoryTab(
-                    cat: cat,
-                    selected: category == cat,
-                    accent: Theme.accent
-                ) {
-                    withAnimation(.easeInOut(duration: 0.15)) { category = cat }
-                }
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 46)
-        .background(Theme.windowBG)
-    }
-
-    private var versionString: String {
-        "whisp " + ((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "")
-    }
-
     // MARK: - Content
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(for category: SettingsCategory) -> some View {
         switch category {
         case .general:    generalContent
         case .audio:      audioContent
@@ -144,65 +111,78 @@ struct SettingsView: View {
     }
 
     private var audioContent: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SettingsGroup {
-                SettingRow("Microphone", description: "Input device whisp records from (dictation & conference).") {
-                    WispValueMenu(selection: $audioInputDeviceUID,
-                                  options: deviceOptions(audioDevices.inputs,
-                                                         defaultName: audioDevices.defaultInputName,
-                                                         selected: audioInputDeviceUID))
+        Form {
+            Section {
+                // Verify: check menu Picker selected values with a forced light/dark scheme on macOS 26.
+                Picker(selection: $audioInputDeviceUID) {
+                    ForEach(deviceOptions(audioDevices.inputs,
+                                          defaultName: audioDevices.defaultInputName,
+                                          selected: audioInputDeviceUID), id: \.0) { option in
+                        Text(LocalizedStringKey(option.1)).tag(option.0)
+                    }
+                } label: {
+                    Text("Microphone")
+                    Text("Input device whisp records from (dictation & conference).")
                 }
-                RowDivider()
-                SettingRow("Input level", description: "Test the microphone for 10 seconds. Off until you start the test.") {
+                .pickerStyle(.menu)
+                LabeledContent {
                     VStack(alignment: .trailing, spacing: 6) {
                         HStack {
                             if micLevel.running { MicLevelMeter(level: micLevel.level) }
                             Button(micLevel.running ? "Stop test" : "Test microphone") {
                                 if micLevel.running { micLevel.stop() } else { micLevel.start() }
                             }
+                            .buttonStyle(.borderedProminent)
                         }
                         if let error = micLevel.errorMessage {
                             Text(error).font(.caption).foregroundStyle(.red)
                         }
                     }
+                } label: {
+                    Text("Input level")
+                    Text("Test the microphone for 10 seconds. Off until you start the test.")
                 }
-                RowDivider()
-                SettingRow("Output", description: "Where whisp plays its start / stop sound cues.") {
-                    WispValueMenu(selection: $audioOutputDeviceUID,
-                                  options: deviceOptions(audioDevices.outputs,
-                                                         defaultName: audioDevices.defaultOutputName,
-                                                         selected: audioOutputDeviceUID))
+                Picker(selection: $audioOutputDeviceUID) {
+                    ForEach(deviceOptions(audioDevices.outputs,
+                                          defaultName: audioDevices.defaultOutputName,
+                                          selected: audioOutputDeviceUID), id: \.0) { option in
+                        Text(LocalizedStringKey(option.1)).tag(option.0)
+                    }
+                } label: {
+                    Text("Output")
+                    Text("Where whisp plays its start / stop sound cues.")
                 }
+                .pickerStyle(.menu)
+            } footer: {
+                Text("System Default follows macOS — the active device is shown in the menu. Picking a specific device affects whisp only, not the system.")
             }
-            CardCaption("System Default follows macOS — the active device is shown in the menu. Picking a specific device affects whisp only, not the system.")
 
-            Text("CONFERENCE TRANSCRIPTION")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.secondaryText)
-                .padding(.top, 6)
-            SettingsGroup {
-                ForEach(Array(ConferenceMode.allCases.enumerated()), id: \.element.id) { index, mode in
-                    if index > 0 { RowDivider() }
+            Section {
+                ForEach(ConferenceMode.allCases) { mode in
                     Button { conferenceMode = mode.rawValue } label: {
                         HStack(alignment: .top, spacing: 12) {
                             Image(systemName: conferenceMode == mode.rawValue ? "largecircle.fill.circle" : "circle")
                                 .font(.title3)
-                                .foregroundStyle(conferenceMode == mode.rawValue ? Theme.accent : Theme.secondaryText)
+                                .foregroundStyle(conferenceMode == mode.rawValue ? Color.accentColor : Color.secondary)
                                 .padding(.top, 1)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(mode.title).font(.title3.weight(.semibold)).foregroundStyle(Theme.primaryText)
-                                Text(mode.hint).font(.body).foregroundStyle(Theme.secondaryText)
+                                Text(mode.title).font(.headline).foregroundStyle(.primary)
+                                Text(mode.hint).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 0)
                         }
-                        .padding(.vertical, 12)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).pointingCursor()
+                    .buttonStyle(.plain)
                 }
+            } header: {
+                Text("CONFERENCE TRANSCRIPTION")
+            } footer: {
+                Text("Applies to the next conference you transcribe. Switching to Speakers downloads small on-device diarization models the first time.")
             }
-            CardCaption("Applies to the next conference you transcribe. Switching to Speakers downloads small on-device diarization models the first time.")
         }
+        .formStyle(.grouped)
         .onAppear { audioDevices.start() }
         .onDisappear { audioDevices.stop(); micLevel.stop() }
         .onChange(of: audioInputDeviceUID) { _, _ in micLevel.stop() }
@@ -229,80 +209,92 @@ struct SettingsView: View {
     }
 
     private var generalContent: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SettingsGroup {
-                SettingRow("Mode", description: "How the dictation hotkey behaves.") {
-                    WispValueMenu(selection: $hotkeyMode, options: HotkeyMode.allCases.map { ($0, modeName($0)) })
+        Form {
+            Section {
+                Picker(selection: $hotkeyMode) {
+                    ForEach(HotkeyMode.allCases, id: \.self) { mode in
+                        Text(LocalizedStringKey(modeName(mode))).tag(mode)
+                    }
+                } label: {
+                    Text("Mode")
+                    Text("How the dictation hotkey behaves.")
                 }
+                .pickerStyle(.menu)
                 if hotkeyMode != .middleClick {
-                    RowDivider()
-                    SettingRow("Shortcut", description: "Or tap a single modifier (🌐 ⌃ ⌥ ⌘).") {
+                    LabeledContent {
                         ShortcutField(keyCode: $hotkeyKeyCode, modifiers: $hotkeyModifiers)
+                    } label: {
+                        Text("Shortcut")
+                        Text("Or tap a single modifier (🌐 ⌃ ⌥ ⌘).")
                     }
                 }
-                RowDivider()
-                SettingRow("Conference hotkey", description: "Start/stop recording a meeting (mic + system audio).") {
+                LabeledContent {
                     ShortcutField(keyCode: $conferenceHotkeyKeyCode, modifiers: $conferenceHotkeyModifiers)
+                } label: {
+                    Text("Conference hotkey")
+                    Text("Start/stop recording a meeting (mic + system audio).")
                 }
-                RowDivider()
-                SettingRow("Attach file hotkey", description: "Open Finder to pick an audio/video file to transcribe.") {
+                LabeledContent {
                     ShortcutField(keyCode: $filePickerHotkeyKeyCode, modifiers: $filePickerHotkeyModifiers)
+                } label: {
+                    Text("Attach file hotkey")
+                    Text("Open Finder to pick an audio/video file to transcribe.")
                 }
-                RowDivider()
-                SettingRow("Engine", description: "On-device speech-recognition model.") {
-                    WispValueMenu(selection: $transcriptionEngine, options: [
-                        ("auto", "Auto (best available)"),
-                        (TranscriptionBackendID.fluidAudioParakeet.rawValue, "Parakeet"),
-                        (TranscriptionBackendID.whisper.rawValue, "WhisperKit"),
-                        (TranscriptionBackendID.whisperCpp.rawValue, "whisper.cpp"),
-                    ])
+                Picker(selection: $transcriptionEngine) {
+                    Text("Auto (best available)").tag("auto")
+                    Text("Parakeet").tag(TranscriptionBackendID.fluidAudioParakeet.rawValue)
+                    Text("WhisperKit").tag(TranscriptionBackendID.whisper.rawValue)
+                    Text("whisper.cpp").tag(TranscriptionBackendID.whisperCpp.rawValue)
+                } label: {
+                    Text("Engine")
+                    Text("On-device speech-recognition model.")
                 }
-                RowDivider()
-                SettingRow("Languages", description: "Recognized dictation languages.") {
+                .pickerStyle(.menu)
+                LabeledContent {
                     languagesMenu
+                } label: {
+                    Text("Languages")
+                    Text("Recognized dictation languages.")
                 }
             }
-            SettingsGroup {
-                SettingRow("Trim silence", description: "Sends only speech to the model, skipping pauses and noise.") {
-                    Toggle("", isOn: $trimSilence).labelsHidden().toggleStyle(WisprToggleStyle())
+            Section {
+                Toggle(isOn: $trimSilence) {
+                    Text("Trim silence")
+                    Text("Sends only speech to the model, skipping pauses and noise.")
                 }
-                RowDivider()
-                SettingRow("Stop on silence", description: "In Toggle mode, ends dictation automatically after a natural pause.") {
-                    Toggle("", isOn: $autoStopOnSilence).labelsHidden().toggleStyle(WisprToggleStyle())
+                Toggle(isOn: $autoStopOnSilence) {
+                    Text("Stop on silence")
+                    Text("In Toggle mode, ends dictation automatically after a natural pause.")
                 }
-                RowDivider()
-                SettingRow("Sound on start / stop", description: "Plays a short cue when recording begins and ends.") {
-                    Toggle("", isOn: $playSoundCues).labelsHidden().toggleStyle(WisprToggleStyle())
+                Toggle(isOn: $playSoundCues) {
+                    Text("Sound on start / stop")
+                    Text("Plays a short cue when recording begins and ends.")
                 }
             }
-            SettingsGroup {
-                SettingRow("Updates", description: "Check for a new whisp release and follow Sparkle's install prompt.") {
+            Section {
+                LabeledContent {
                     VStack(alignment: .trailing, spacing: 6) {
-                        Button {
+                        Button("Check for Updates…") {
                             updater.checkForUpdates()
-                        } label: {
-                            Text("Check for Updates…")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(Theme.accent, in: Capsule())
                         }
-                        .buttonStyle(.plain)
-                        .pointingCursor()
+                        .buttonStyle(.bordered)
                         .disabled(!updater.canCheckForUpdates)
-                        .opacity(updater.canCheckForUpdates ? 1 : 0.5)
 
                         if let message = updater.status.settingsMessage {
                             Text(message)
                                 .font(.caption.monospacedDigit())
-                                .foregroundStyle(Theme.secondaryText)
+                                .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.trailing)
                                 .frame(maxWidth: 220, alignment: .trailing)
                         }
                     }
+                } label: {
+                    Text("Updates")
+                    Text("Check for a new whisp release and follow Sparkle's install prompt.")
                 }
             }
         }
+        .formStyle(.grouped)
     }
 
     private var languagesMenu: some View {
@@ -313,56 +305,96 @@ struct SettingsView: View {
                     set: { _ in dictationLanguages = DictationLanguage.toggle(language.id, in: dictationLanguages) }))
             }
         } label: {
-            HStack(spacing: 4) {
-                Text(DictationLanguage.summary(dictationLanguages)).foregroundStyle(Theme.primaryText)
-                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(Theme.secondaryText)
-            }
+            Text(DictationLanguage.summary(dictationLanguages))
         }
-        .menuStyle(.borderlessButton).fixedSize()
+        .menuStyle(.borderlessButton)
     }
 
     private var appearanceContent: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SettingsGroup {
-                SettingRow("App Language", description: "Interface language. \"System\" follows macOS.") {
-                    WispValueMenu(selection: $appLanguage, options: [
-                        ("system", "System"), ("en", "English"), ("ru", "Русский"),
-                    ])
-                }
-                RowDivider()
-                SettingRow("Color scheme", description: "Light, dark, or follow the system.") {
-                    Picker("", selection: $colorSchemeRaw) {
-                        Text("System").tag("system")
-                        Text("Light").tag("light")
-                        Text("Dark").tag("dark")
-                    }
-                    .labelsHidden().pickerStyle(.segmented).frame(width: 190)
-                }
-                RowDivider()
-                SettingRow("Theme", description: "Used across the app.") {
-                    HStack(spacing: 9) {
-                        ForEach(ThemePalette.allCases) { palette in
-                            let tokens = palette.tokens(dark: colorScheme == .dark)
-                            Button { themePalette = palette.rawValue } label: {
-                                HStack(spacing: 0) {
-                                    ForEach([tokens.window, tokens.accent], id: \.self) { value in
-                                        Color(.sRGB, red: Double((value >> 16) & 0xFF) / 255,
-                                              green: Double((value >> 8) & 0xFF) / 255,
-                                              blue: Double(value & 0xFF) / 255, opacity: 1)
+        Form {
+            Section {
+                HStack(alignment: .top, spacing: 16) {
+                    ForEach(ThemePalette.allCases) { palette in
+                        let tokens = palette.tokens(dark: colorScheme == .dark)
+                        let selected = themePalette == palette.rawValue
+                        Button { themePalette = palette.rawValue } label: {
+                            VStack(spacing: 8) {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(themeColor(tokens.window))
+                                    .overlay {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Capsule()
+                                                .fill(themeColor(tokens.accent))
+                                                .frame(width: 32, height: 5)
+                                            Capsule()
+                                                .fill(themeColor(tokens.muted))
+                                                .frame(height: 3)
+                                            Capsule()
+                                                .fill(themeColor(tokens.muted))
+                                                .frame(width: 48, height: 3)
+                                        }
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(themeColor(tokens.surface), in: RoundedRectangle(cornerRadius: 5))
+                                        .padding(10)
                                     }
-                                }
-                                    .frame(width: 18, height: 18).clipShape(Circle())
-                                    .overlay(Circle().strokeBorder(Theme.primaryText.opacity(0.85),
-                                                                   lineWidth: themePalette == palette.rawValue ? 2 : 0).padding(-3))
+                                    .frame(width: 120, height: 76)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .strokeBorder(themeColor(tokens.accent), lineWidth: selected ? 2 : 0)
+                                    }
+                                    .overlay(alignment: .topTrailing) {
+                                        if selected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .symbolRenderingMode(.palette)
+                                                .foregroundStyle(themeColor(tokens.accent), themeColor(tokens.window))
+                                                .padding(5)
+                                        }
+                                    }
+                                Text(palette.displayName)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
                             }
-                            .buttonStyle(.plain).pointingCursor()
-                            .help(palette.displayName)
-                            .accessibilityLabel(palette.displayName)
                         }
+                        .buttonStyle(.plain)
+                        .help(palette.displayName)
+                        .accessibilityLabel(palette.displayName)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
+            } header: {
+                Text("Theme")
+            } footer: {
+                Text("Used across the app.")
+            }
+            Section("Appearance") {
+                Picker(selection: $colorSchemeRaw) {
+                    Text("Light").tag("light")
+                    Text("Dark").tag("dark")
+                    Text("Match Mac").tag("system")
+                } label: {
+                    Text("Color scheme")
+                    Text("Light, dark, or follow the system.")
+                }
+                .pickerStyle(.segmented)
+                Picker(selection: $appLanguage) {
+                    Text("System").tag("system")
+                    Text("English").tag("en")
+                    Text("Русский").tag("ru")
+                } label: {
+                    Text("App Language")
+                    Text("Interface language. \"System\" follows macOS.")
+                }
+                .pickerStyle(.menu)
             }
         }
+        .formStyle(.grouped)
+    }
+
+    private func themeColor(_ value: UInt32) -> Color {
+        Color(.sRGB, red: Double((value >> 16) & 0xFF) / 255,
+              green: Double((value >> 8) & 0xFF) / 255,
+              blue: Double(value & 0xFF) / 255, opacity: 1)
     }
 
     private var currentStyle: EnhancementStyle { EnhancementStyle(rawValue: enhancementStyle) ?? .auto }
@@ -372,39 +404,47 @@ struct SettingsView: View {
     private var cloudActive: Bool { !apiKey.isEmpty && !forceLocalEnhancement }
 
     private var aiContent: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        Form {
             // Status + local cleanup
-            SettingsGroup {
-                SettingRow("Text enhancement", description: cloudActive
-                    ? "Active — \(enhancementProvider.displayName) rewrites your transcribed text. Audio never leaves your Mac."
-                    : "Local — whisp cleans up dictation on-device. Add a cloud key below for smarter formatting.") {
+            Section {
+                LabeledContent {
                     if cloudActive {
                         Label("Active", systemImage: "checkmark.circle.fill")
                             .font(.body.weight(.medium)).foregroundStyle(.green)
                     } else {
                         Label("Local", systemImage: "checkmark.shield.fill")
-                            .font(.body.weight(.medium)).foregroundStyle(Theme.secondaryText)
+                            .font(.body.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                } label: {
+                    Text("Text enhancement")
+                    if cloudActive {
+                        Text("Active — \(enhancementProvider.displayName) rewrites your transcribed text. Audio never leaves your Mac.")
+                    } else {
+                        Text("Local — whisp cleans up dictation on-device. Add a cloud key below for smarter formatting.")
                     }
                 }
                 if !cloudActive {
-                    RowDivider()
-                    SettingRow("Clean up dictation", description: "Remove filler words and fix punctuation on-device.") {
-                        Toggle("", isOn: Binding(
-                            get: { currentStyle != .raw },
-                            set: { enhancementStyle = $0 ? "cleanUp" : "raw" }))
-                            .labelsHidden().toggleStyle(WisprToggleStyle())
+                    Toggle(isOn: Binding(
+                        get: { currentStyle != .raw },
+                        set: { enhancementStyle = $0 ? "cleanUp" : "raw" })) {
+                        Text("Clean up dictation")
+                        Text("Remove filler words and fix punctuation on-device.")
                     }
                 }
             }
 
             // Cloud enhancement (optional) — extra rows appear only once a key is connected.
-            SettingsGroup {
-                SettingRow("Cloud provider", description: "Optional. Pick a provider and add its key to enable LLM formatting.") {
-                    WispValueMenu(selection: $enhancementProviderID,
-                                  options: EnhancementProvider.allCases.map { ($0.rawValue, $0.displayName) })
+            Section {
+                Picker(selection: $enhancementProviderID) {
+                    ForEach(EnhancementProvider.allCases) { provider in
+                        Text(LocalizedStringKey(provider.displayName)).tag(provider.rawValue)
+                    }
+                } label: {
+                    Text("Cloud provider")
+                    Text("Optional. Pick a provider and add its key to enable LLM formatting.")
                 }
-                RowDivider()
-                SettingRow("API key", description: testMessage.map { LocalizedStringKey($0) }) {
+                .pickerStyle(.menu)
+                LabeledContent {
                     HStack(spacing: 8) {
                         SecureField("\(enhancementProvider.displayName) key", text: $apiKey)
                             .onChange(of: apiKey) { _, value in
@@ -412,9 +452,9 @@ struct SettingsView: View {
                                 NotificationCenter.default.post(name: .whispCloudKeyChanged, object: nil)
                                 testMessage = nil; testOK = false   // stale result no longer applies
                             }
-                            .wispField().frame(width: 190)
+                            .textFieldStyle(.roundedBorder).frame(width: 190)
                         Button("Test") { Task { await testKey() } }
-                            .buttonStyle(WisprButtonStyle())
+                            .buttonStyle(.borderedProminent)
                             .disabled(apiKey.isEmpty || testing)
                         if testing {
                             ProgressView().controlSize(.small)
@@ -424,28 +464,46 @@ struct SettingsView: View {
                                 .foregroundStyle(testOK ? .green : .red)
                         }
                     }
+                } label: {
+                    Text("API key")
+                    if let testMessage {
+                        Text(LocalizedStringKey(testMessage))
+                    }
                 }
                 if !apiKey.isEmpty {
-                    RowDivider()
-                    SettingRow("Model") {
-                        WispValueMenu(selection: modelPickerBinding,
-                                      options: enhancementProvider.models.map { ($0, $0) } + [("__custom__", "Custom…")])
+                    Picker(selection: modelPickerBinding) {
+                        ForEach(enhancementProvider.models, id: \.self) { model in
+                            Text(LocalizedStringKey(model)).tag(model)
+                        }
+                        Text("Custom…").tag("__custom__")
+                    } label: {
+                        Text("Model")
                     }
+                    .pickerStyle(.menu)
                     if showCustomModelField {
-                        RowDivider()
-                        SettingRow("Model id") { TextField("", text: $enhancementModel).wispField().frame(width: 200) }
+                        LabeledContent {
+                            TextField("", text: $enhancementModel).textFieldStyle(.roundedBorder).frame(width: 200)
+                        } label: {
+                            Text("Model id")
+                        }
                     }
                 }
                 if cloudActive {
-                    RowDivider()
-                    SettingRow("Formatting", description: "How the model rewrites your dictation.") {
-                        WispValueMenu(selection: $enhancementStyle,
-                                      options: EnhancementStyle.allCases.map { ($0.rawValue, $0.name) })
+                    Picker(selection: $enhancementStyle) {
+                        ForEach(EnhancementStyle.allCases) { style in
+                            Text(LocalizedStringKey(style.name)).tag(style.rawValue)
+                        }
+                    } label: {
+                        Text("Formatting")
+                        Text("How the model rewrites your dictation.")
                     }
+                    .pickerStyle(.menu)
                     if currentStyle == .custom {
-                        RowDivider()
-                        SettingRow("Custom prompt") {
-                            TextField("", text: $enhancementPrompt, axis: .vertical).wispField().frame(width: 240)
+                        LabeledContent {
+                            TextField("", text: $enhancementPrompt, axis: .vertical)
+                                .textFieldStyle(.roundedBorder).frame(width: 240)
+                        } label: {
+                            Text("Custom prompt")
                         }
                     }
                 }
@@ -453,13 +511,15 @@ struct SettingsView: View {
 
             // Command Mode needs the cloud LLM — only shown when it can actually run.
             if cloudActive {
-                SettingsGroup {
-                    SettingRow("Command Mode", description: "Select text in any app, dictate an instruction — whisp replaces it with the AI-edited result.") {
-                        Toggle("", isOn: $commandModeEnabled).labelsHidden().toggleStyle(WisprToggleStyle())
+                Section {
+                    Toggle(isOn: $commandModeEnabled) {
+                        Text("Command Mode")
+                        Text("Select text in any app, dictate an instruction — whisp replaces it with the AI-edited result.")
                     }
                 }
             }
         }
+        .formStyle(.grouped)
         .onChange(of: enhancementProviderID) { _, _ in
             apiKey = ((try? keychain.get(enhancementProvider.secretKey)) ?? nil) ?? ""
             enhancementModel = enhancementProvider.defaultModel
@@ -469,68 +529,77 @@ struct SettingsView: View {
     }
 
     private var dictionaryContent: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SettingsGroup {
+        Form {
+            Section {
                 if entries.isEmpty {
                     Text("No terms yet — add one below to auto-replace it in transcriptions.")
-                        .font(.title3).foregroundStyle(Theme.secondaryText)
-                        .padding(.vertical, 14).frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(.secondary)
                 }
                 ForEach(entries) { entry in
                     HStack(spacing: 10) {
-                        Text(entry.term).foregroundStyle(Theme.primaryText)
-                        Image(systemName: "arrow.right").font(.subheadline).foregroundStyle(Theme.secondaryText)
-                        Text(entry.replacement.isEmpty ? "—" : entry.replacement).foregroundStyle(Theme.secondaryText)
+                        Text(entry.term)
+                        Image(systemName: "arrow.right").font(.subheadline).foregroundStyle(.secondary)
+                        Text(entry.replacement.isEmpty ? "—" : entry.replacement).foregroundStyle(.secondary)
                         Spacer()
                         Button { deleteEntry(entry) } label: { Image(systemName: "trash").font(.callout) }
-                            .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
+                            .buttonStyle(.bordered)
                     }
-                    .padding(.vertical, 12)
-                    RowDivider()
                 }
                 HStack(spacing: 8) {
-                    TextField("Term", text: $newTerm).wispField()
-                    TextField("Replacement", text: $newReplacement).wispField()
-                    Button("Add", action: addEntry).buttonStyle(WisprButtonStyle()).disabled(newTerm.isEmpty)
+                    TextField("Term", text: $newTerm).textFieldStyle(.roundedBorder).frame(width: 200)
+                    TextField("Replacement", text: $newReplacement).textFieldStyle(.roundedBorder).frame(width: 200)
+                    Button("Add", action: addEntry).buttonStyle(.borderedProminent).disabled(newTerm.isEmpty)
                 }
-                .padding(.vertical, 12)
             }
         }
+        .formStyle(.grouped)
     }
 
     private var dataContent: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SettingsGroup {
-                SettingRow("Welcome guide", description: "Replay the onboarding — permissions, mic check, and a tour of the features.") {
+        Form {
+            Section {
+                LabeledContent {
                     Button("Show again") {
                         openWindow(id: "main")
                         NSApp.activate(ignoringOtherApps: true)
                         didOnboard = false
-                    }.buttonStyle(WisprButtonStyle())
+                    }.buttonStyle(.bordered)
+                } label: {
+                    Text("Welcome guide")
+                    Text("Replay the onboarding — permissions, mic check, and a tour of the features.")
                 }
             }
-            SettingsGroup {
-                SettingRow("Export settings", description: "Save your preferences to a file. API keys and the license are never exported.") {
-                    Button("Export…", action: exportSettings).buttonStyle(WisprButtonStyle())
+            Section {
+                LabeledContent {
+                    Button("Export…", action: exportSettings).buttonStyle(.bordered)
+                } label: {
+                    Text("Export settings")
+                    Text("Save your preferences to a file. API keys and the license are never exported.")
                 }
-                RowDivider()
-                SettingRow("Import settings") {
-                    Button("Import…", action: importSettings).buttonStyle(WisprButtonStyle())
+                LabeledContent {
+                    Button("Import…", action: importSettings).buttonStyle(.bordered)
+                } label: {
+                    Text("Import settings")
                 }
             }
-            SettingsGroup {
-                SettingRow("License", description: LocalizedStringKey(licenseLabel)) {
+            Section {
+                LabeledContent {
                     Button("Activate") {
                         try? keychain.set(licenseKey.isEmpty ? nil : licenseKey, for: .licenseKey)
                     }
-                    .buttonStyle(WisprButtonStyle()).disabled(licenseKey.isEmpty)
+                    .buttonStyle(.borderedProminent).disabled(licenseKey.isEmpty)
+                } label: {
+                    Text("License")
+                    Text(LocalizedStringKey(licenseLabel))
                 }
-                RowDivider()
-                SettingRow("License key") {
-                    SecureField("", text: $licenseKey).wispField().frame(width: 220)
+                LabeledContent {
+                    SecureField("", text: $licenseKey).textFieldStyle(.roundedBorder).frame(width: 220)
+                } label: {
+                    Text("License key")
                 }
             }
         }
+        .formStyle(.grouped)
     }
 
     // MARK: - Logic
@@ -629,85 +698,7 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - Wispr-style settings components
-
-/// A single tab button in the Settings tab bar.
-private struct SettingsCategoryTab: View {
-    let cat: SettingsView.SettingsCategory
-    let selected: Bool
-    let accent: Color
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                HStack(spacing: 5) {
-                    Image(systemName: cat.symbol)
-                        .font(.callout.weight(selected ? .semibold : .regular))
-                    Text(cat.title)
-                        .font(.body.weight(selected ? .semibold : .regular))
-                }
-                .foregroundStyle(
-                    selected ? Theme.primaryText
-                             : (hovering ? Theme.primaryText.opacity(0.7) : Theme.secondaryText))
-
-                // Accent underline for selected tab
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(selected ? accent : .clear)
-                    .frame(height: 2)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0; if $0 { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() } }
-    }
-}
-
-/// A rounded group that holds setting rows — adapts fill to light/dark mode.
-private struct SettingsGroup<Content: View>: View {
-    @ViewBuilder var content: Content
-    var body: some View {
-        VStack(spacing: 0) { content }
-            .padding(.horizontal, 20)
-            .background(Theme.groupBG, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-}
-
-/// One row: bold title + optional grey description on the left, a control on the right.
-private struct SettingRow<Control: View>: View {
-    let title: LocalizedStringKey
-    let description: LocalizedStringKey?
-    @ViewBuilder var control: Control
-
-    init(_ title: LocalizedStringKey, description: LocalizedStringKey? = nil, @ViewBuilder control: () -> Control) {
-        self.title = title
-        self.description = description
-        self.control = control()
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.title3.weight(.semibold)).foregroundStyle(Theme.primaryText)
-                if let description {
-                    Text(description).font(.body).foregroundStyle(Theme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 12)
-            control
-        }
-        .padding(.vertical, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct RowDivider: View {
-    var body: some View { Divider().overlay(Theme.hairline) }
-}
+// MARK: - Microphone level meter
 
 /// Segmented input-level meter: lit segments track the live 0…1 level (accent → orange near the top).
 private struct MicLevelMeter: View {
@@ -728,58 +719,5 @@ private struct MicLevelMeter: View {
         }
         .animation(.easeOut(duration: 0.08), value: level)
         .help("Live microphone input level")
-    }
-}
-
-/// Wide pill toggle — adapts to light/dark: primaryText fill when on (dark in light, light in dark).
-private struct WisprToggleStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: {
-            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-                Capsule().fill(configuration.isOn ? Theme.primaryText : Theme.groupBG)
-                    .frame(width: 46, height: 28)
-                Circle().fill(Theme.cardBG).frame(width: 23, height: 23)
-                    .shadow(color: .black.opacity(0.18), radius: 1, y: 1)
-                    .padding(2.5)
-            }
-        }
-        .buttonStyle(.plain).pointingCursor()
-        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: configuration.isOn)
-    }
-}
-
-/// Rounded grey button — background adapts to light/dark.
-private struct WisprButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.title3.weight(.medium))
-            .foregroundStyle(Theme.primaryText)
-            .padding(.horizontal, 16).padding(.vertical, 8)
-            .background(Theme.groupBG, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .opacity(configuration.isPressed ? 0.65 : 1)
-    }
-}
-
-/// A label-less menu showing the current value as dark text + chevron (for the right side of a row).
-private struct WispValueMenu<Value: Hashable>: View {
-    @Binding var selection: Value
-    let options: [(value: Value, label: String)]
-
-    var body: some View {
-        Menu {
-            ForEach(options, id: \.value) { opt in
-                Button { selection = opt.value } label: {
-                    if opt.value == selection { Label(LocalizedStringKey(opt.label), systemImage: "checkmark") }
-                    else { Text(LocalizedStringKey(opt.label)) }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(LocalizedStringKey(options.first { $0.value == selection }?.label ?? ""))
-                    .foregroundStyle(Theme.primaryText)
-                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(Theme.secondaryText)
-            }
-        }
-        .menuStyle(.borderlessButton).fixedSize()
     }
 }

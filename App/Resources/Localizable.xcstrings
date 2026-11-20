@@ -105,6 +105,13 @@
     "Font" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Шрифт" } } } },
     "Rounded" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Скруглённый" } } } },
     "Serif" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "С засечками" } } } },
-    "Mono" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Моноширинный" } } } }
+    "Mono" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Моноширинный" } } } },
+    "Match Mac" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Как в системе" } } } },
+    "Theme" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Тема" } } } },
+    "Meetings" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Встречи" } } } },
+    "Library" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Библиотека" } } } },
+    "Setup" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Настройка" } } } },
+    "Dictate" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Диктовать" } } } },
+    "whisp Help" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Справка whisp" } } } }
   }
 }
