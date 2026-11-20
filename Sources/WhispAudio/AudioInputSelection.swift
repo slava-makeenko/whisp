@@ -3,7 +3,7 @@ import CoreAudio
 
 /// Resolves the user's chosen input device (stored as a CoreAudio device UID under
 /// `audioInputDeviceUID`) to an `AudioDeviceID`. Empty / unset / disconnected → `nil`, so the
-/// capturers fall back to their default (built-in mic for dictation, default input for conference).
+/// capturers fall back to the system default input consistently.
 public enum AudioInputSelection {
     public static func selectedDeviceID() -> AudioDeviceID? {
         guard let uid = UserDefaults.standard.string(forKey: "audioInputDeviceUID"), !uid.isEmpty else { return nil }

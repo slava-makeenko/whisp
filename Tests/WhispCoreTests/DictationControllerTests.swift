@@ -142,7 +142,7 @@ import WhispPlatform
         await #expect(throws: TranscriptionError.self) {
             try await controller.startDictation()
         }
-        #expect(controller.state == .idle)        // never left idle
+        #expect(controller.state == .error(DictationController.friendlyPrepareError(TranscriptionError.noBackendAvailable)))
         #expect(await media.resumes == 1)         // media resumed after the failed start
     }
 

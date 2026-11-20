@@ -4,6 +4,7 @@ import CoreAudio
 
 public enum CaptureError: Error, Sendable {
     case formatUnavailable
+    case deviceSelectionFailed(OSStatus)
 }
 
 /// `AVAudioEngine`-backed microphone capture. The engine and its nodes are confined to
@@ -13,7 +14,7 @@ public enum CaptureError: Error, Sendable {
 /// `Sendable` values (two stream continuations and a thread-confined converter box) and
 /// never touches actor state, so there is no shared mutable state across executors.
 public actor AVAudioEngineCapturer: AudioCapturer {
-    private let engine = AVAudioEngine()
+    private var engine: AVAudioEngine?
     private nonisolated let levelsStream: AsyncStream<Float>
     private let levelsContinuation: AsyncStream<Float>.Continuation
     private var audioContinuation: AudioStream.Continuation?
@@ -25,15 +26,20 @@ public actor AVAudioEngineCapturer: AudioCapturer {
     }
 
     public func start(_ config: CaptureConfig) async throws -> AudioStream {
-        // Reset any prior session so installTap never hits an existing tap (`nullptr == Tap()`).
-        engine.stop()
+        await stop()
+        let engine = AVAudioEngine()
         let input = engine.inputNode
-        input.removeTap(onBus: 0)
-        audioContinuation?.finish()
-        audioContinuation = nil
+        if let deviceID = AudioInputSelection.selectedDeviceID() {
+            guard let au = input.audioUnit else { throw CaptureError.formatUnavailable }
+            var id = deviceID
+            let status = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice,
+                                               kAudioUnitScope_Global, 0, &id,
+                                               UInt32(MemoryLayout<AudioDeviceID>.size))
+            guard status == noErr else { throw CaptureError.deviceSelectionFailed(status) }
+        }
 
         let inputFormat = input.outputFormat(forBus: 0)
-        guard
+        guard inputFormat.channelCount > 0, inputFormat.sampleRate > 0,
             let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                              sampleRate: config.sampleRate,
                                              channels: AVAudioChannelCount(config.channels),
@@ -54,16 +60,6 @@ public actor AVAudioEngineCapturer: AudioCapturer {
             levelsCont.yield(chunk.rms())
         }
 
-        // Pin the input to the built-in microphone so Bluetooth headphones are never
-        // switched from A2DP (stereo output) to HFP (headset profile, mono) during capture.
-        // Without this, AVAudioEngine picks the system default input, which can be the
-        // headset mic — triggering a profile switch that macOS doesn't always reverse.
-        // Pin the user-selected input device (Audio settings), else the built-in mic — the built-in
-        // keeps Bluetooth headphones on A2DP instead of switching them to the mono headset profile.
-        if let deviceID = AudioInputSelection.selectedDeviceID() ?? Self.builtInInputDeviceID() {
-            pinInputDevice(deviceID)
-        }
-
         engine.prepare()
         do {
             try engine.start()
@@ -73,68 +69,18 @@ public actor AVAudioEngineCapturer: AudioCapturer {
             audioContinuation = nil
             throw error
         }
+        self.engine = engine
         return stream
     }
 
     public func stop() async {
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        if let engine {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+        }
+        engine = nil
         audioContinuation?.finish()
         audioContinuation = nil
-    }
-
-    /// Sets the HAL audio unit's current device to `deviceID`, overriding the system default.
-    /// Must be called after `engine.inputNode` exists and before `engine.prepare()`.
-    private func pinInputDevice(_ deviceID: AudioDeviceID) {
-        guard let au = engine.inputNode.audioUnit else { return }
-        var id = deviceID
-        AudioUnitSetProperty(au,
-                             kAudioOutputUnitProperty_CurrentDevice,
-                             kAudioUnitScope_Global,
-                             0, &id,
-                             UInt32(MemoryLayout<AudioDeviceID>.size))
-    }
-
-    /// Searches all CoreAudio devices for the first built-in device that has input channels.
-    /// Returns `nil` if none found (e.g. Mac mini with no built-in mic), in which case
-    /// we fall back to the system default.
-    private static func builtInInputDeviceID() -> AudioDeviceID? {
-        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
-                                             mScope: kAudioObjectPropertyScopeGlobal,
-                                             mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject),
-                                            &addr, 0, nil, &size) == noErr, size > 0 else { return nil }
-        let count = Int(size) / MemoryLayout<AudioDeviceID>.size
-        var ids = [AudioDeviceID](repeating: 0, count: count)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),
-                                        &addr, 0, nil, &size, &ids) == noErr else { return nil }
-
-        for id in ids {
-            // Only consider built-in transport (not USB, Bluetooth, virtual, etc.)
-            var tAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType,
-                                                  mScope: kAudioObjectPropertyScopeGlobal,
-                                                  mElement: kAudioObjectPropertyElementMain)
-            var transport: UInt32 = 0; var tSize = UInt32(MemoryLayout<UInt32>.size)
-            guard AudioObjectGetPropertyData(id, &tAddr, 0, nil, &tSize, &transport) == noErr,
-                  transport == kAudioDeviceTransportTypeBuiltIn else { continue }
-
-            // Confirm it actually has input channels
-            var iAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
-                                                  mScope: kAudioObjectPropertyScopeInput,
-                                                  mElement: kAudioObjectPropertyElementMain)
-            var iSize: UInt32 = 0
-            guard AudioObjectGetPropertyDataSize(id, &iAddr, 0, nil, &iSize) == noErr,
-                  iSize >= UInt32(MemoryLayout<AudioBufferList>.size) else { continue }
-            let ptr = UnsafeMutableRawPointer.allocate(byteCount: Int(iSize),
-                                                       alignment: MemoryLayout<AudioBufferList>.alignment)
-            defer { ptr.deallocate() }
-            guard AudioObjectGetPropertyData(id, &iAddr, 0, nil, &iSize, ptr) == noErr else { continue }
-            let bl = ptr.load(as: AudioBufferList.self)
-            guard bl.mNumberBuffers > 0 else { continue }
-            return id
-        }
-        return nil
     }
 }
 

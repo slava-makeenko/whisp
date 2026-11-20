@@ -152,8 +152,18 @@ struct SettingsView: View {
                                                          selected: audioInputDeviceUID))
                 }
                 RowDivider()
-                SettingRow("Input level", description: "Live signal from the selected microphone — speak to test it.") {
-                    MicLevelMeter(level: micLevel.level)
+                SettingRow("Input level", description: "Test the microphone for 10 seconds. Off until you start the test.") {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        HStack {
+                            if micLevel.running { MicLevelMeter(level: micLevel.level) }
+                            Button(micLevel.running ? "Stop test" : "Test microphone") {
+                                if micLevel.running { micLevel.stop() } else { micLevel.start() }
+                            }
+                        }
+                        if let error = micLevel.errorMessage {
+                            Text(error).font(.caption).foregroundStyle(.red)
+                        }
+                    }
                 }
                 RowDivider()
                 SettingRow("Output", description: "Where whisp plays its start / stop sound cues.") {
@@ -192,9 +202,18 @@ struct SettingsView: View {
             }
             CardCaption("Applies to the next conference you transcribe. Switching to Speakers downloads small on-device diarization models the first time.")
         }
-        .onAppear { audioDevices.start(); micLevel.start() }
+        .onAppear { audioDevices.start() }
         .onDisappear { audioDevices.stop(); micLevel.stop() }
-        .onChange(of: audioInputDeviceUID) { _, _ in micLevel.restart() }
+        .onChange(of: audioInputDeviceUID) { _, _ in micLevel.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            micLevel.stop()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+            micLevel.stop()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
+            micLevel.stop()
+        }
     }
 
     /// `[(uid, name)]` for the device menu: a "System Default" row (showing the live default device),

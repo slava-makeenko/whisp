@@ -55,6 +55,7 @@ public final class DictationController {
     /// Power Mode override: when set, takes precedence over `options` for the next session.
     @ObservationIgnored public var preferredOptions: TranscriptionOptions?
 
+    @ObservationIgnored private var startInFlight = false
     @ObservationIgnored private var forwardTask: Task<Void, Never>?
     @ObservationIgnored private var consumeTask: Task<Void, Never>?
     @ObservationIgnored private var levelTask: Task<Void, Never>?
@@ -157,7 +158,9 @@ public final class DictationController {
     }
 
     public func startDictation() async throws {
-        guard state == .idle else { return }
+        guard state == .idle, !startInFlight else { return }
+        startInFlight = true
+        defer { startInFlight = false }
         state = .preparing   // claim synchronously; blocks re-entrant starts
         await injector.captureFocus()   // pin the target field + caret at the moment dictation starts
         if commandModeEnabled, let selection = await injector.readSelection(), !selection.isEmpty {
@@ -179,6 +182,11 @@ public final class DictationController {
         // Let any launch/settings prewarm finish so prepare() isn't invoked concurrently on a
         // non-actor backend (whisper.cpp); the warm handle is then reused below.
         await prewarmTask?.value
+        guard state == .preparing, !Task.isCancelled else {
+            await media.resume()
+            state = .idle
+            return
+        }
 
         // Select + load a backend BEFORE capturing. Try the ready backends in order so a single
         // engine's prepare failure (e.g. a model download 404) falls through to the next instead of
@@ -192,10 +200,11 @@ public final class DictationController {
             // Surface a readable reason (offline first-run model download is the common case) rather
             // than silently dropping back to idle — recoverAndStart swallows the throw, so the .error
             // state is what the user actually sees.
+            guard state == .preparing, !Task.isCancelled else { state = .idle; return }
             state = .error(Self.friendlyPrepareError(error))
             throw error
         }
-        guard state == .preparing else { await media.resume(); return }   // stopped while preparing
+        guard state == .preparing, !Task.isCancelled else { await media.resume(); state = .idle; return }   // stopped while preparing
 
         onCue?(.start)   // audible "recording started" cue, just before the mic opens
 
@@ -203,9 +212,17 @@ public final class DictationController {
         do {
             raw = try await capturer.start(captureConfig)
         } catch {
+            await capturer.stop()
             await media.resume()
             state = .idle
             throw error
+        }
+
+        guard state == .preparing, !Task.isCancelled else {
+            await capturer.stop()
+            await media.resume()
+            state = .idle
+            return
         }
 
         sessionStart = .now
@@ -371,6 +388,7 @@ public final class DictationController {
     }
 
     private func finishTranscription() async {
+        await capturer.stop()
         if let t = transcribeStartedAt {
             Log.asr.info("decode latency \(Int(Date.now.timeIntervalSince(t) * 1000))ms (backend \(self.selectedBackend?.rawValue ?? "?", privacy: .public))")
         }
@@ -402,6 +420,7 @@ public final class DictationController {
     }
 
     private func fail(_ error: Error) async {
+        await capturer.stop()
         Log.general.error("dictation session failed: \(String(describing: error), privacy: .public)")
         await media.resume()
         forwardTask?.cancel()
