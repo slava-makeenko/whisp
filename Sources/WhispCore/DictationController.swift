@@ -43,6 +43,7 @@ public final class DictationController {
     public private(set) var level: Float = 0   // live RMS audio level for the waveform UI
     public private(set) var recordingStartedAt: Date?   // for the elapsed-time indicator
     public private(set) var lastInjection: InjectionOutcome?   // result of the last text insertion
+    public private(set) var successfulInsertionCount = 0
 
     @ObservationIgnored private let capturer: any AudioCapturer
     @ObservationIgnored private let router: TranscriptionRouter
@@ -435,6 +436,7 @@ public final class DictationController {
     private func injectResult(_ text: String) async {
         do {
             lastInjection = try await injector.inject(text, strategy: nil)
+            if case .inserted? = lastInjection { successfulInsertionCount += 1 }
         } catch {
             lastInjection = nil
             Log.input.error("Injection failed: \(String(describing: error), privacy: .public)")

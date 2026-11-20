@@ -47,7 +47,6 @@ struct AIModelCard: View {
                         .foregroundStyle(Theme.secondaryText)
                 }
                 .buttonStyle(.plain)
-                .pointingCursor()
             }
 
             ProgressView(value: progress)

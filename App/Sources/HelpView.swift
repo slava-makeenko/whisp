@@ -89,7 +89,7 @@ struct HelpView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).pointingCursor()
+        .buttonStyle(.plain)
     }
 
     // MARK: - Hotkey formatting

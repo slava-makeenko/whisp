@@ -2,6 +2,9 @@
   "sourceLanguage" : "en",
   "version" : "1.0",
   "strings" : {
+    "Stop recording" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Остановить запись" } } } },
+    "Unmute microphone" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Включить микрофон" } } } },
+    "Mute microphone" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Выключить микрофон" } } } },
     "Yesterday" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Вчера" } } } },
     "No dictations yet" : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Пока нет диктовок" } } } },
     "Use Dictate or your shortcut to start talking." : { "localizations" : { "ru" : { "stringUnit" : { "state" : "translated", "value" : "Нажми «Диктовать» или используй сочетание клавиш, чтобы начать." } } } },

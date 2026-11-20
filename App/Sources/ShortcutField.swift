@@ -17,7 +17,6 @@ struct ShortcutField: View {
                 .foregroundStyle(recording ? .secondary : .primary)
         }
         .buttonStyle(.bordered)
-        .pointingCursor()
         .onDisappear(perform: stopRecording)
     }
 

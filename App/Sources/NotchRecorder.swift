@@ -4,76 +4,82 @@ import Combine
 import Observation
 import WhispCore
 
-/// A Dynamic-Island-style pill (top-center, just under the menu bar / notch). Created once at launch
-/// and **always visible**: a small idle pill that morphs — with a spring — into the recording
-/// indicator (equalizer) when dictation or Conference Mode starts. Floats above app windows and
-/// fullscreen apps, click-through, on every Space.
+/// A click-through pill on every Space, with separate non-activating panels for meeting buttons.
 @MainActor
 final class NotchRecorderController {
     private var panel: NSPanel?
-    /// A separate, **clickable** panel holding the mic-mute toggle. Shown just right of the pill only
-    /// while a conference records (the always-on pill itself stays click-through).
-    private var mutePanel: NSPanel?
-    private let panelW: CGFloat = 130
-    private let panelH: CGFloat = 40
-    private let muteW: CGFloat = 36
+    private var pillHost: NotchHostingView<NotchPillView>?
+    private var buttonPanels: [NotchMeetingControl: NSPanel] = [:]
+    private var buttonFrames: [NotchMeetingControl: CGRect] = [:]
+    private var meetingRecording = false
+    private let panelW: CGFloat = 340
+    private let panelH: CGFloat = 76
 
-    /// Builds the pill and shows it. Called once at launch with both controllers; the SwiftUI view
-    /// polls their state itself, so there's no show/hide machinery to race.
     func attach(dictation: DictationController, conference: ConferenceController) {
         guard panel == nil else { return }
-        let panel = NSPanel(
+        let panel = NotchPanel(
             contentRect: NSRect(x: 0, y: 0, width: panelW, height: panelH),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false)
         panel.isFloatingPanel = true
-        // .screenSaver keeps the pill over fullscreen apps / Stage Manager (status-bar level hides
-        // with the menu bar in fullscreen).
+        // Keep the notch visible over fullscreen apps and Stage Manager.
         panel.level = .screenSaver
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
+        panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
-        let host = NSHostingController(rootView: NotchPillView(dictation: dictation, conference: conference))
-        host.view.setFrameSize(NSSize(width: panelW, height: panelH))
-        panel.contentViewController = host
+        let host = NotchHostingView(rootView: NotchPillView(
+            dictation: dictation, conference: conference,
+            meetingRecording: conference.state == .recording,
+            updateButtonFrames: { [weak self] frames in
+                self?.buttonFrames = frames
+                self?.positionButtonPanels()
+            }))
+        host.sizingOptions = []
+        host.setFrameSize(NSSize(width: panelW, height: panelH))
+        panel.contentView = host
         self.panel = panel
+        pillHost = host
 
         position(panel)
         panel.orderFrontRegardless()
-        // Re-position one run-loop tick later in case the window server moved it on first display.
         DispatchQueue.main.async { self.position(panel) }
 
-        // Interactive mute toggle that lives next to the pill during a conference recording.
-        let mutePanel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: muteW, height: panelH),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered, defer: false)
-        mutePanel.isFloatingPanel = true
-        mutePanel.level = .screenSaver
-        mutePanel.backgroundColor = .clear
-        mutePanel.isOpaque = false
-        mutePanel.hasShadow = false
-        mutePanel.ignoresMouseEvents = false   // unlike the pill, this panel receives clicks
-        mutePanel.hidesOnDeactivate = false
-        mutePanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        let muteHost = NSHostingController(rootView: NotchMuteButton(conference: conference))
-        muteHost.view.setFrameSize(NSSize(width: muteW, height: panelH))
-        mutePanel.contentViewController = muteHost
-        self.mutePanel = mutePanel
-        observeConferenceState(conference)   // shows/hides the button as recording starts/stops
+        // Reuse the previous mute-panel configuration for both controls. The main pill never
+        // receives clicks; each button panel covers only its 28 pt circle plus a 2 pt hit margin.
+        for control in NotchMeetingControl.allCases {
+            let buttonPanel = NotchPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 32, height: 32),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered, defer: false)
+            buttonPanel.isFloatingPanel = true
+            buttonPanel.level = .screenSaver
+            buttonPanel.backgroundColor = .clear
+            buttonPanel.isOpaque = false
+            buttonPanel.hasShadow = false
+            buttonPanel.ignoresMouseEvents = false
+            buttonPanel.becomesKeyOnlyIfNeeded = true
+            buttonPanel.hidesOnDeactivate = false
+            buttonPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            let buttonHost = NotchHostingView(rootView: NotchMeetingButton(
+                conference: conference, control: control, muted: conference.micMuted))
+            buttonHost.sizingOptions = []
+            buttonHost.setFrameSize(NSSize(width: 32, height: 32))
+            buttonPanel.contentView = buttonHost
+            buttonPanels[control] = buttonPanel
+        }
+        observeConferenceState(conference)
 
-        // …and whenever displays / resolution change, re-place both.
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let panel = self.panel else { return }
                 self.position(panel)
-                if self.mutePanel?.isVisible == true { self.positionMute() }
             }
         }
     }
@@ -84,154 +90,304 @@ final class NotchRecorderController {
         let menuBar = max(screen.safeAreaInsets.top, NSStatusBar.system.thickness)
         panel.setFrameOrigin(NSPoint(x: screen.frame.midX - panelW / 2,
                                      y: screen.frame.maxY - menuBar - panelH))
+        positionButtonPanels()
     }
 
-    /// Re-arms itself on every `conference.state` change and shows the mute button only while a
-    /// conference records. Runs at the controller level (not in the detached SwiftUI view), so plain
-    /// Observation is reliable here.
+    /// Re-arm Observation as in the previous mute panel; visibility does not depend on a timer
+    /// or on dictation's state. Update the detached hosts explicitly for recording/mute changes.
     private func observeConferenceState(_ conference: ConferenceController) {
         withObservationTracking {
             _ = conference.state
+            _ = conference.micMuted
         } onChange: { [weak self, weak conference] in
             Task { @MainActor in
                 guard let self, let conference else { return }
-                self.setMuteButton(visible: conference.state == .recording)
-                self.observeConferenceState(conference)   // re-arm for the next change
+                self.observeConferenceState(conference)
             }
         }
-        setMuteButton(visible: conference.state == .recording)
-    }
-
-    private func setMuteButton(visible: Bool) {
-        guard let mutePanel else { return }
-        if visible {
-            positionMute()
-            mutePanel.orderFrontRegardless()
-        } else {
-            mutePanel.orderOut(nil)
+        meetingRecording = conference.state == .recording
+        pillHost?.rootView.meetingRecording = meetingRecording
+        if !meetingRecording { buttonFrames = [:] }
+        for buttonPanel in buttonPanels.values {
+            if let host = buttonPanel.contentView as? NotchHostingView<NotchMeetingButton> {
+                host.rootView.muted = conference.micMuted
+            }
         }
+        positionButtonPanels()
     }
 
-    /// Just to the right of the recording pill (104 pt wide, centered under the notch).
-    private func positionMute() {
-        guard let mutePanel else { return }
-        let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main
-        guard let screen else { return }
-        let menuBar = max(screen.safeAreaInsets.top, NSStatusBar.system.thickness)
-        let pillHalfWidth: CGFloat = 52   // the conference pill is 104 pt wide
-        mutePanel.setFrameOrigin(NSPoint(x: screen.frame.midX + pillHalfWidth + 6,
-                                         y: screen.frame.maxY - menuBar - panelH))
+    private func positionButtonPanels() {
+        guard let panel else { return }
+        for (control, buttonPanel) in buttonPanels {
+            guard meetingRecording, let frame = buttonFrames[control], !frame.isEmpty else {
+                buttonPanel.orderOut(nil)
+                continue
+            }
+            // SwiftUI reports top-left coordinates; AppKit screen coordinates start at bottom-left.
+            buttonPanel.setFrame(NSRect(x: panel.frame.minX + frame.minX,
+                                        y: panel.frame.maxY - frame.maxY,
+                                        width: frame.width, height: frame.height), display: true)
+            if !buttonPanel.isVisible { buttonPanel.orderFrontRegardless() }
+        }
     }
 }
 
-/// The always-on pill. Polls the controllers' state on a timer (the view lives in a detached panel
-/// where @Observable updates don't reliably propagate) and morphs between a small idle pill and the
-/// expanded recording indicator. Idle is static — no per-frame work — so it's cheap to keep up.
-struct NotchPillView: View {
-    let dictation: DictationController?
-    let conference: ConferenceController?
+@MainActor
+private final class NotchPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
 
-    private enum Mode: Equatable { case idle, dictation, conference }
+@MainActor
+private final class NotchHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private enum NotchMeetingControl: Hashable, CaseIterable { case mute, stop }
+
+private struct NotchButtonFrames: PreferenceKey {
+    static var defaultValue: [NotchMeetingControl: CGRect] { [:] }
+    static func reduce(value: inout [NotchMeetingControl: CGRect], nextValue: () -> [NotchMeetingControl: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+/// Detached hosting views poll for levels, elapsed time and insertion feedback. Meeting controls
+/// live in separate panels; their visibility is driven by Observation in the controller.
+@MainActor
+struct NotchPillView: View {
+    let dictation: DictationController
+    let conference: ConferenceController
+    var meetingRecording: Bool
+    fileprivate let updateButtonFrames: ([NotchMeetingControl: CGRect]) -> Void
+
+    private enum Mode: Hashable { case idle, preparing, dictation, meeting, transcribing, inserted }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var glassNamespace
     @State private var mode: Mode = .idle
     @State private var level: Float = 0
-    @State private var micMuted = false
+    @State private var elapsed = "0:00"
+    @State private var meetingElapsed = "0:00"
+    @State private var liveText = ""
     @State private var now = Date()
+    @State private var lastInsertionCount = 0
+    @State private var insertedUntil: Date?
     private let ticker = Timer.publish(every: 0.04, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: pillHeight / 2, style: .continuous)
-                .fill(.black.opacity(mode == .idle ? 0.42 : 0.92))
-                .overlay(
-                    RoundedRectangle(cornerRadius: pillHeight / 2, style: .continuous)
-                        .stroke(.white.opacity(mode == .idle ? 0.45 : 0.12), lineWidth: 1))
-            activeContent
-                .opacity(mode == .idle ? 0 : 1)
+        VStack(spacing: 4) {
+            GlassEffectContainer {
+                pillContent
+                    .frame(width: pillWidth, height: pillHeight)
+                    .glassEffect(.regular, in: Capsule())
+                    .glassEffectID("notch-pill", in: glassNamespace)
+                    .glassEffectTransition(reduceMotion || meetingRecording ? .identity : .matchedGeometry)
+                    .background(.black, in: Capsule())
+            }
+            // Button windows use layout bounds, so keep meeting layout changes instantaneous.
+            .animation(reduceMotion || meetingRecording ? nil : .spring(duration: 0.35), value: mode)
+
+            if mode == .dictation, !liveText.isEmpty {
+                Text(verbatim: liveText)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: 320)
+                    .background(.black, in: Capsule())
+                    .transition(.opacity)
+            }
         }
-        .frame(width: pillWidth, height: pillHeight)
-        .clipShape(RoundedRectangle(cornerRadius: pillHeight / 2, style: .continuous))
+        .foregroundStyle(.white)
         .padding(.top, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .coordinateSpace(name: "notchPanel")
+        .onPreferenceChange(NotchButtonFrames.self) { updateButtonFrames($0) }
+        .onAppear { lastInsertionCount = dictation.successfulInsertionCount }
         .onReceive(ticker) { tick($0) }
     }
 
-    @ViewBuilder private var activeContent: some View {
-        HStack(spacing: 5) {
-            if mode == .conference {
-                // Muted → a red mic-slash so you can see at a glance your voice isn't being recorded
-                // (the equalizer keeps moving because the system/other side is still captured).
-                Image(systemName: micMuted ? "mic.slash.fill" : "person.2.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(micMuted ? Color.red : .white)
+    @ViewBuilder private var pillContent: some View {
+        if meetingRecording {
+            HStack(spacing: 12) {
+                if mode != .meeting && mode != .idle {
+                    dictationContent.frame(width: 132)
+                }
+                meetingContent
+                    .frame(width: 176, alignment: .trailing)
             }
-            if reduceMotion {
-                Image(systemName: "mic.fill").font(.body.weight(.semibold)).foregroundStyle(.white)
-            } else {
-                EqualizerBars(time: now.timeIntervalSinceReferenceDate, level: level)
-                    .frame(width: mode == .conference ? 46 : 62, height: 18)
-            }
+            .padding(.horizontal, 10)
+        } else {
+            dictationContent
         }
     }
 
-    // Idle stays small; each active mode expands (conference is a touch wider for the icon).
-    private var pillWidth: CGFloat { mode == .idle ? 46 : (mode == .conference ? 104 : 92) }
-    private var pillHeight: CGFloat { mode == .idle ? 14 : 28 }
+    private var dictationContent: some View {
+        stateContent
+            .id(mode)
+            .transition(.opacity)
+            .animation(reduceMotion ? .easeOut(duration: 0.15) : nil, value: mode)
+    }
+
+    @ViewBuilder private var stateContent: some View {
+        switch mode {
+        case .idle:
+            Circle().fill(Theme.accent).frame(width: 5, height: 5)
+                .accessibilityLabel("Ready when you are")
+        case .preparing:
+            HStack(spacing: 8) {
+                spinner
+                Text("Preparing…").font(.callout)
+            }
+        case .dictation:
+            HStack(spacing: 10) {
+                if reduceMotion {
+                    Image(systemName: "mic.fill").font(.callout)
+                } else {
+                    EqualizerBars(time: now.timeIntervalSinceReferenceDate, level: level)
+                        .frame(width: 56, height: 18)
+                        .accessibilityHidden(true)
+                }
+                timer(elapsed)
+            }
+        case .meeting:
+            EmptyView()   // rendered independently of dictation in meetingContent
+        case .transcribing:
+            HStack(spacing: 8) {
+                spinner
+                Text("Transcribing").font(.callout)
+            }
+        case .inserted:
+            Image(systemName: "checkmark")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .accessibilityLabel("Inserted")
+        }
+    }
+
+    private var meetingContent: some View {
+        HStack(spacing: 10) {
+            Circle().fill(Theme.danger).frame(width: 6, height: 6)
+                .accessibilityLabel("Recording…")
+            timer(meetingElapsed)
+                .frame(minWidth: 44)
+            // Reserve space only. The corresponding panels draw and handle the buttons.
+            ForEach(NotchMeetingControl.allCases, id: \.self) { control in
+                Color.clear.frame(width: 32, height: 32)
+                    .background(buttonBounds(control))
+                    .accessibilityHidden(true)
+            }
+        }
+        .font(.callout.weight(.semibold))
+    }
+
+    private var spinner: some View {
+        ProgressView().controlSize(.small).tint(.white)
+    }
+
+    private func timer(_ time: String) -> some View {
+        Text(verbatim: time)
+            .font(.custom(GeistFont.monoName(.medium), size: 13, relativeTo: .callout))
+            .monospacedDigit()
+    }
+
+    private func buttonBounds(_ control: NotchMeetingControl) -> some View {
+        GeometryReader { geometry in
+            Color.clear.preference(key: NotchButtonFrames.self,
+                                   value: [control: geometry.frame(in: .named("notchPanel"))])
+        }
+    }
+
+    private var pillWidth: CGFloat {
+        if meetingRecording {
+            return mode == .meeting || mode == .idle ? 196 : 340
+        }
+        switch mode {
+        case .idle: return 46
+        case .preparing, .transcribing: return 168
+        case .dictation: return 154
+        case .meeting: return 196
+        case .inserted: return 46
+        }
+    }
+
+    private var pillHeight: CGFloat { mode == .idle && !meetingRecording ? 14 : 36 }
 
     private func tick(_ t: Date) {
-        let next = currentMode()
-        if next != mode {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.7)) { mode = next }
+        let state = dictation.state
+        if state == .idle, dictation.successfulInsertionCount > lastInsertionCount {
+            insertedUntil = t.addingTimeInterval(0.8)
+            lastInsertionCount = dictation.successfulInsertionCount
         }
-        guard next != .idle else { return }   // idle is static — skip the per-frame churn
-        level = (next == .conference ? conference?.level : dictation?.level) ?? 0
-        micMuted = (next == .conference) && (conference?.micMuted ?? false)
-        if !reduceMotion { now = t }
-    }
+        if state == .preparing || state == .recording {
+            insertedUntil = nil
+            lastInsertionCount = dictation.successfulInsertionCount
+        }
 
-    private func currentMode() -> Mode {
-        switch dictation?.state {
-        case .preparing, .recording, .transcribing, .injecting: return .dictation   // dictation wins
-        default: break
+        let next: Mode
+        switch state {
+        case .preparing: next = .preparing
+        case .recording: next = .dictation
+        case .transcribing, .injecting: next = .transcribing
+        default:
+            if let until = insertedUntil, t < until { next = .inserted }
+            else if meetingRecording { next = .meeting }
+            else if conference.state == .transcribing { next = .transcribing }
+            else { next = .idle }
         }
-        return conference?.state == .recording ? .conference : .idle
+        if next != mode { mode = next }
+        if meetingRecording {
+            let seconds = max(0, Int(t.timeIntervalSince(conference.recordingStartedAt ?? t)))
+            let time = String(format: "%d:%02d", seconds / 60, seconds % 60)
+            if meetingElapsed != time { meetingElapsed = time }
+        }
+        guard next == .dictation else {
+            if !liveText.isEmpty { liveText = "" }
+            return
+        }
+        let started = dictation.recordingStartedAt
+        let seconds = max(0, Int(t.timeIntervalSince(started ?? t)))
+        let time = String(format: "%d:%02d", seconds / 60, seconds % 60)
+        if elapsed != time { elapsed = time }
+        if liveText != dictation.liveText { liveText = dictation.liveText }
+        if !reduceMotion {
+            level = dictation.level
+            now = t
+        }
     }
 }
 
-/// The interactive mic-mute toggle that floats next to the pill while a conference records. Lives in
-/// its own clickable panel; polls `micMuted` every tick so it also reflects a mute toggled elsewhere
-/// (e.g. from the menu bar). Red mic-slash = your voice is dropped; the other side keeps recording.
-private struct NotchMuteButton: View {
+/// Standard buttons fire on mouse-up inside their hit area, without activating or keying whisp.
+@MainActor
+private struct NotchMeetingButton: View {
     let conference: ConferenceController
-    @State private var muted = false
-    private let ticker = Timer.publish(every: 0.12, on: .main, in: .common).autoconnect()
+    let control: NotchMeetingControl
+    var muted: Bool
 
-    var body: some View {
-        Button(action: tap) {
-            ZStack {
-                Circle()
-                    .fill(.black.opacity(0.92))
-                    .overlay(Circle().stroke(.white.opacity(muted ? 0 : 0.14), lineWidth: 1))
-                    .overlay(Circle().stroke(Color.red.opacity(muted ? 0.9 : 0), lineWidth: 1.5))
-                Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(muted ? Color.red : .white)
-            }
-            .frame(width: 26, height: 26)
-        }
-        .buttonStyle(.plain)
-        .pointingCursor()
-        .help(muted ? "Unmute microphone" : "Mute microphone")
-        .padding(.top, 4)   // line up with the pill's top padding
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onAppear { muted = conference.micMuted }
-        .onReceive(ticker) { _ in if conference.micMuted != muted { muted = conference.micMuted } }
+    private var label: Text {
+        control == .stop ? Text("Stop recording")
+            : (muted ? Text("Unmute microphone") : Text("Mute microphone"))
     }
 
-    private func tap() {
-        conference.toggleMute()
-        muted = conference.micMuted
+    var body: some View {
+        Button {
+            guard conference.state == .recording else { return }
+            if control == .mute { conference.toggleMute() }
+            else { conference.toggle() }
+        } label: {
+            Image(systemName: control == .stop ? "stop.fill" : (muted ? "mic.slash.fill" : "mic.fill"))
+                .foregroundStyle(control == .stop || muted ? Theme.danger : .white)
+                .frame(width: 28, height: 28)
+                .background(control == .stop || muted ? Theme.danger.opacity(0.2) : .white.opacity(0.1), in: Circle())
+                .padding(2)
+                .contentShape(Rectangle())
+        }
+        .font(.callout.weight(.semibold))
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .help(label)
     }
 }
 

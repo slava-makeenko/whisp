@@ -91,9 +91,11 @@ import WhispPlatform
 
     actor SpyInjector: TextInjector {
         private(set) var injected: [String] = []
+        let outcome: InjectionOutcome
+        init(outcome: InjectionOutcome = .inserted(app: nil)) { self.outcome = outcome }
         func inject(_ text: String, strategy: InjectionStrategy?) async throws -> InjectionOutcome {
             injected.append(text)
-            return .inserted(app: nil)
+            return outcome
         }
     }
 
@@ -144,6 +146,29 @@ import WhispPlatform
         }
         #expect(controller.state == .error(DictationController.friendlyPrepareError(TranscriptionError.noBackendAvailable)))
         #expect(await media.resumes == 1)         // media resumed after the failed start
+    }
+
+    @Test(arguments: [InjectionOutcome.inserted(app: "Editor"), .copiedToClipboard])
+    @MainActor func successfulInsertionCountTracksRepeatedOutcomes(_ outcome: InjectionOutcome) async throws {
+        let injector = SpyInjector(outcome: outcome)
+        let controller = DictationController(
+            capturer: StubCapturer(chunks: [chunk(0.5)]),
+            router: TranscriptionRouter(backends: [StubTranscriber(text: "same text")]),
+            injector: injector,
+            media: SpyMedia(),
+            vad: EnergyVAD())
+        controller.commandModeEnabled = true   // no selection: still a normal dictation
+
+        #expect(controller.successfulInsertionCount == 0)
+        for session in 1...2 {
+            try await controller.startDictation()
+            await controller.stopDictation()
+            #expect(controller.state == .idle)
+            #expect(controller.lastInjection == outcome)
+            let expectedCount = outcome == .copiedToClipboard ? 0 : session
+            #expect(controller.successfulInsertionCount == expectedCount)
+        }
+        #expect(await injector.injected == ["same text", "same text"])
     }
 
     /// Regression: a mid-session backend failure lands in `.error`, and `.error` must NOT brick the
@@ -415,10 +440,13 @@ import WhispPlatform
             })
         controller.commandModeEnabled = true
 
-        try await controller.startDictation()
-        await controller.stopDictation()
+        for session in 1...2 {
+            try await controller.startDictation()
+            await controller.stopDictation()
+            #expect(controller.successfulInsertionCount == session)
+        }
 
-        #expect(await injector.injected == ["HELLO WORLD"])   // selection edited, command not inserted
+        #expect(await injector.injected == ["HELLO WORLD", "HELLO WORLD"])   // selection edited, command not inserted
     }
 
     /// With no selection, Command Mode falls back to normal dictation.

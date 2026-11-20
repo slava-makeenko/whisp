@@ -159,7 +159,6 @@ private struct UpdateSidebarCard: View {
                         .frame(maxWidth: .infinity)
                         .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .buttonStyle(.plain)
-                        .pointingCursor()
                 }
             }
             .padding(10)
