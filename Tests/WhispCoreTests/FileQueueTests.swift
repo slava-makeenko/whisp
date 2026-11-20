@@ -1,3 +1,4 @@
+import AVFoundation
 import Testing
 import Foundation
 import WhispAudio
@@ -13,11 +14,80 @@ import WhispASR
         func prepare(_ options: TranscriptionOptions) async throws {}
         func stream(_ audio: AudioStream, options: TranscriptionOptions)
             -> AsyncThrowingStream<TranscriptionEvent, Error> {
-            AsyncThrowingStream { $0.finish() }
+            AsyncThrowingStream { $0.yield(.final(TranscriptionResult(text: text, segments: [], backend: id))); $0.finish() }
         }
         func transcribeFile(_ url: URL, options: TranscriptionOptions) async throws -> TranscriptionResult {
             TranscriptionResult(text: text, segments: [], backend: id)
         }
+    }
+
+    private struct StubDiarizer: FileSpeakerDiarizing {
+        let fails: Bool
+        func diarizeFile(_ url: URL) async throws -> [DiarizedSegment] {
+            if fails { throw CocoaError(.fileReadCorruptFile) }
+            return [.init(speakerId: "voice-a", start: 0, end: 0.5),
+                    .init(speakerId: "voice-b", start: 0.5, end: 1)]
+        }
+    }
+
+    @Test(arguments: [1, 2]) func speakerModePersistsTurnsWithoutPostProcessing(channels: Int) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("test-\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: AVAudioChannelCount(channels)))
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16000))
+            buffer.frameLength = 16000
+            for channel in 0..<channels {
+                for frame in 0..<16000 { buffer.floatChannelData![channel][frame] = 0 }
+            }
+            try file.write(from: buffer)
+        }
+        let queue = TranscriptionQueue(router: TranscriptionRouter(backends: [StubFileTranscriber(text: "hello")]),
+                                       diarizer: StubDiarizer(fails: false), textPostProcessor: { _ in "changed" })
+        await queue.enqueue([url], mode: .speakers)
+        let job = try #require(await queue.currentJobs().first)
+        #expect(job.state == .done("hello\nhello"))
+        #expect(job.turns.map(\.speakerID) == ["voice-a", "voice-b"])
+        #expect(job.turns.map(\.start) == [0, 0.5])
+    }
+
+    private actor WaitingDiarizer: FileSpeakerDiarizing {
+        var started = false
+        var cancelled = false
+        func diarizeFile(_ url: URL) async throws -> [DiarizedSegment] {
+            started = true
+            do { try await Task.sleep(for: .seconds(30)) }
+            catch { cancelled = true; throw error }
+            return []
+        }
+    }
+
+    @Test func removingRunningSpeakerJobCancelsProcessing() async throws {
+        let diarizer = WaitingDiarizer()
+        let queue = TranscriptionQueue(router: TranscriptionRouter(backends: [StubFileTranscriber(text: "hello")]),
+                                       diarizer: diarizer)
+        let run = Task { await queue.enqueue([URL(fileURLWithPath: "/tmp/cancel.wav")], mode: .speakers) }
+        defer { run.cancel() }
+        for _ in 0..<200 {
+            if await diarizer.started { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await diarizer.started)
+        let job = try #require(await queue.currentJobs().first)
+        await queue.remove(job.id)
+        await run.value
+        #expect(await diarizer.cancelled)
+        #expect(await queue.currentJobs().isEmpty)
+    }
+
+    @Test func diarizerFailureIsVisible() async {
+        let queue = TranscriptionQueue(router: TranscriptionRouter(backends: [StubFileTranscriber(text: "hello")]),
+                                       diarizer: StubDiarizer(fails: true))
+        await queue.enqueue([URL(fileURLWithPath: "/tmp/missing.wav")], mode: .speakers)
+        let jobs = await queue.currentJobs()
+        guard case .failed = jobs.first?.state else { Issue.record("Expected failure"); return }
+        #expect(jobs.first?.turns.isEmpty == true)
     }
 
     @Test func processesAllQueuedFiles() async throws {

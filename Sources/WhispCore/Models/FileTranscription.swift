@@ -1,6 +1,21 @@
 import Foundation
 import SwiftData
 
+/// Recognized speech with a stable speaker identity and times relative to the imported file.
+public struct FileTranscriptTurn: Codable, Sendable, Equatable {
+    public let speakerID: String
+    public let start: Double
+    public let end: Double
+    public let text: String
+
+    public init(speakerID: String, start: Double, end: Double, text: String) {
+        self.speakerID = speakerID
+        self.start = start
+        self.end = end
+        self.text = text
+    }
+}
+
 /// A completed file transcription (audio or video). The transcript lives here; the original file is
 /// copied into `AppConstants.fileTranscriptionsDirectory()` so it can be opened or removed
 /// independently. Local-only store (`fileTranscriptions.store`); never synced.
@@ -18,6 +33,9 @@ public final class FileTranscription {
     public var wordCount: Int = 0
     /// AI summary of the transcript (empty until generated). Default keeps lightweight migration.
     public var summary: String = ""
+    /// Optional inline payloads allow existing stores to migrate without child entities.
+    public private(set) var turnsData: Data?
+    public private(set) var speakerNamesData: Data?
 
     public init() {}
 
@@ -33,6 +51,67 @@ public final class FileTranscription {
 }
 
 extension FileTranscription {
+    public func transcriptTurns() throws -> [FileTranscriptTurn] {
+        guard let turnsData else { return [] }
+        return try JSONDecoder().decode([FileTranscriptTurn].self, from: turnsData)
+    }
+
+    public func speakerNames() throws -> [String: String] {
+        guard let speakerNamesData else { return [:] }
+        return try JSONDecoder().decode([String: String].self, from: speakerNamesData)
+    }
+
+    /// Validate and encode before changing the existing transcript, so a failed replacement is atomic.
+    public func replaceTurns(_ turns: [FileTranscriptTurn]) throws {
+        guard turns.allSatisfy({ !$0.speakerID.isEmpty && $0.start.isFinite && $0.end.isFinite
+            && $0.start >= 0 && $0.end >= $0.start }) else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        let ordered = turns.enumerated().sorted {
+            $0.element.start == $1.element.start ? $0.offset < $1.offset : $0.element.start < $1.element.start
+        }.map(\.element)
+        let encoded = try JSONEncoder().encode(ordered)
+        let text = ordered.map(\.text).joined(separator: "\n")
+        turnsData = encoded
+        transcript = text
+        wordCount = text.split(whereSeparator: \.isWhitespace).count
+        summary = ""
+    }
+
+    /// Display names never modify speaker IDs or recognized text.
+    public func renameSpeaker(_ speakerID: String, to name: String) throws {
+        var names = try speakerNames()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        names[speakerID] = trimmed.isEmpty ? nil : trimmed
+        speakerNamesData = try JSONEncoder().encode(names)
+    }
+
+    public func speakerDisplayName(_ id: String) throws -> String {
+        if let name = try speakerNames()[id] { return name }
+        var ids: [String] = []
+        for turn in try transcriptTurns() where !ids.contains(turn.speakerID) { ids.append(turn.speakerID) }
+        return "Спикер \((ids.firstIndex(of: id) ?? 0) + 1)"
+    }
+
+    public static func timestamp(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return "--:--" }
+        let value = Int(seconds)
+        return String(format: "%02d:%02d:%02d", value / 3600, (value % 3600) / 60, value % 60)
+    }
+
+    public func dialogueText() throws -> String {
+        let turns = try transcriptTurns()
+        guard !turns.isEmpty else { return transcript }
+        var names = try speakerNames()
+        var seen = Set<String>()
+        for turn in turns where seen.insert(turn.speakerID).inserted {
+            if names[turn.speakerID] == nil { names[turn.speakerID] = "Спикер \(seen.count)" }
+        }
+        return turns.map {
+            "[\(Self.timestamp($0.start))] \(names[$0.speakerID] ?? $0.speakerID): \($0.text)"
+        }.joined(separator: "\n\n")
+    }
+
     /// Absolute URL of the attached file, or `nil` if it was removed.
     public var fileURL: URL? {
         guard !storedFileName.isEmpty,

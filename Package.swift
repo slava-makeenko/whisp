@@ -29,7 +29,7 @@ let package = Package(
         .library(name: "WhispLLM", targets: ["WhispLLM"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.6.1"),
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.14.8"),
         .package(url: "https://github.com/argmaxinc/WhisperKit.git", from: "1.0.0"),
         .package(url: "https://github.com/exPHAT/SwiftWhisper.git", branch: "master"),
         // Added per phase:

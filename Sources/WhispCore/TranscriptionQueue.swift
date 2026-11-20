@@ -10,11 +10,16 @@ public struct TranscriptionJob: Identifiable, Sendable, Equatable {
         case done(String)
         case failed(String)
     }
+    public enum Mode: Sendable { case plain, speakers }
+    public let mode: Mode
+    public var turns: [FileTranscriptTurn] = []
+    public var stage: String = "Подготовка аудио"
     public let id: UUID
     public let url: URL
     public var state: State
 
-    public init(id: UUID = UUID(), url: URL, state: State = .queued) {
+    public init(id: UUID = UUID(), url: URL, state: State = .queued, mode: Mode = .plain) {
+        self.mode = mode
         self.id = id
         self.url = url
         self.state = state
@@ -25,10 +30,13 @@ public struct TranscriptionJob: Identifiable, Sendable, Equatable {
 /// windows so it reports real progress (and streams text). Video containers have their audio track
 /// extracted first (`MediaPreparer`). Job updates are published via the `updates` stream.
 public actor TranscriptionQueue {
+    private let diarizer: any FileSpeakerDiarizing
     private let router: TranscriptionRouter
     private let options: TranscriptionOptions
     private var jobs: [TranscriptionJob] = []
     private var processing = false
+    private var speakerTask: Task<[FileTranscriptTurn], Error>?
+    private var speakerJobID: UUID?
 
     /// Optional post-processing applied to each file's transcript (same pipeline as dictation).
     public var textPostProcessor: (@Sendable (String) async -> String)?
@@ -38,7 +46,9 @@ public actor TranscriptionQueue {
 
     public init(router: TranscriptionRouter,
                 options: TranscriptionOptions = .init(),
+                diarizer: any FileSpeakerDiarizing = FileSpeakerDiarizer(),
                 textPostProcessor: (@Sendable (String) async -> String)? = nil) {
+        self.diarizer = diarizer
         self.router = router
         self.options = options
         self.textPostProcessor = textPostProcessor
@@ -47,8 +57,8 @@ public actor TranscriptionQueue {
 
     public func currentJobs() -> [TranscriptionJob] { jobs }
 
-    public func enqueue(_ urls: [URL]) async {
-        for url in urls { jobs.append(TranscriptionJob(url: url)) }
+    public func enqueue(_ urls: [URL], mode: TranscriptionJob.Mode = .plain) async {
+        for url in urls { jobs.append(TranscriptionJob(url: url, mode: mode)) }
         emit()
         await processPending()
     }
@@ -64,6 +74,7 @@ public actor TranscriptionQueue {
 
     /// Drops a job from the queue (e.g. once it's been moved to the Files history).
     public func remove(_ id: UUID) {
+        if speakerJobID == id { speakerTask?.cancel() }
         jobs.removeAll { $0.id == id }
         emit()
     }
@@ -85,12 +96,27 @@ public actor TranscriptionQueue {
         while let index = jobs.firstIndex(where: { $0.state == .queued }) {
             let id = jobs[index].id
             let url = jobs[index].url
+            let mode = jobs[index].mode
             jobs[index].state = .running(0)
             emit()
             // Video → extract audio to a temp .m4a first; audio files transcribe in place.
             let extracted = await MediaPreparer.extractedAudioURL(for: url)
             defer { if let extracted { try? FileManager.default.removeItem(at: extracted) } }
             do {
+                if mode == .speakers {
+                    let inputURL = extracted ?? url
+                    let task = Task { try await self.transcribeSpeakers(inputURL, service: service, jobID: id) }
+                    speakerTask = task
+                    speakerJobID = id
+                    defer { speakerTask = nil; speakerJobID = nil }
+                    let turns = try await withTaskCancellationHandler {
+                        try await task.value
+                    } onCancel: { task.cancel() }
+                    try Task.checkCancellation()
+                    if let current = jobs.firstIndex(where: { $0.id == id }) { jobs[current].turns = turns }
+                    update(id, .done(turns.map(\.text).joined(separator: "\n")))
+                    continue
+                }
                 let raw = try await transcribeWindowed(extracted ?? url, service: service, jobID: id)
                 let text = await textPostProcessor?(raw) ?? raw
                 update(id, .done(text))
@@ -98,6 +124,46 @@ public actor TranscriptionQueue {
                 update(id, .failed(String(describing: error)))
             }
         }
+    }
+
+    private func transcribeSpeakers(_ url: URL, service: any TranscriptionService,
+                                    jobID: UUID) async throws -> [FileTranscriptTurn] {
+        setStage(jobID, "Определение спикеров · первый запуск может потребовать загрузки моделей")
+        let segments = try await diarizer.diarizeFile(url)
+        setStage(jobID, "Распознавание реплик")
+        try Task.checkCancellation()
+        guard !segments.isEmpty else { return [] }
+        let file = try AVAudioFile(forReading: url)
+        let rate = file.processingFormat.sampleRate
+        var turns: [FileTranscriptTurn] = []
+        for (index, segment) in segments.enumerated() {
+            try Task.checkCancellation()
+            guard jobs.contains(where: { $0.id == jobID }) else { throw CancellationError() }
+            guard segment.start.isFinite, segment.end.isFinite, segment.start >= 0,
+                  segment.end > segment.start, segment.end <= Double(file.length) / rate + 0.1 else {
+                throw FileSpeakerDiarizer.Failure.invalidSegment
+            }
+            file.framePosition = AVAudioFramePosition(segment.start * rate)
+            let end = min(file.length, AVAudioFramePosition(segment.end * rate))
+            var texts: [String] = []
+            while file.framePosition < end {
+                try Task.checkCancellation()
+                let count = AVAudioFrameCount(min(end - file.framePosition, AVAudioFramePosition(rate * 30)))
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count) else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                try file.read(into: buffer, frameCount: count)
+                guard buffer.frameLength > 0, let samples = Self.mono16k(buffer) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                let text = try await Self.transcribeWindow(samples, service: service, options: options)
+                if !text.isEmpty { texts.append(text) }
+            }
+            turns.append(.init(speakerID: segment.speakerId, start: segment.start,
+                               end: segment.end, text: texts.joined(separator: " ")))
+            update(jobID, .running(Double(index + 1) / Double(segments.count)))
+        }
+        return turns
     }
 
     /// Transcribes `url` in ~30 s windows, updating the job's progress after each. Falls back to a
@@ -121,6 +187,12 @@ public actor TranscriptionQueue {
             update(jobID, .running(min(1, Double(file.framePosition) / Double(total))))
         }
         return fullText
+    }
+
+    private func setStage(_ id: UUID, _ stage: String) {
+        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        jobs[index].stage = stage
+        emit()
     }
 
     private func failQueued(_ error: Error) {

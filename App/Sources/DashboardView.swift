@@ -434,7 +434,18 @@ struct DashboardView: View {
                 }
             }
             if case .running(let progress) = job.state {
-                ProgressView(value: progress).progressViewStyle(.linear).tint(Theme.accent)
+                if job.mode == .speakers {
+                    HStack {
+                        Text(job.stage).font(.geist(size: 11)).foregroundStyle(Theme.secondaryText)
+                        Spacer()
+                        Button("Отменить") { fileQueue.remove(job.id) }.buttonStyle(.plain)
+                    }
+                }
+                if job.mode == .speakers && progress == 0 {
+                    ProgressView().controlSize(.small)
+                } else {
+                    ProgressView(value: progress).progressViewStyle(.linear).tint(Theme.accent)
+                }
             }
             if case .failed(let error) = job.state {
                 HStack(alignment: .top, spacing: 8) {

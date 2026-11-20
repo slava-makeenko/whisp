@@ -1,6 +1,8 @@
 import SwiftUI
 import SwiftData
 import AppKit
+import AVKit
+import UniformTypeIdentifiers
 import WhispCore
 
 /// The "Files" sidebar tab: transcriptions of dropped audio/video files. Master list on the left,
@@ -49,7 +51,7 @@ struct FileTranscriptionsView: View {
 
     @ViewBuilder private var detail: some View {
         if let file = selected {
-            FileDetail(file: file) { delete(file) }
+            FileDetail(file: file) { delete(file) }.id(file.id)
         } else {
             Text("Select a transcription")
                 .font(.geist(size: 14)).foregroundStyle(Theme.secondaryText)
@@ -88,6 +90,13 @@ private struct FileDetail: View {
     @Bindable var file: FileTranscription
     let onDelete: () -> Void
     @Environment(\.modelContext) private var modelContext
+    @Environment(FileQueueModel.self) private var fileQueue
+    @State private var reprocessingQueued = false
+    @State private var player: AVPlayer?
+    @State private var turns: [FileTranscriptTurn] = []
+    @State private var editingSpeaker: String?
+    @State private var speakerName = ""
+    @State private var errorMessage: String?
     @State private var isEditingTitle = false
     @FocusState private var titleFocused: Bool
 
@@ -96,16 +105,42 @@ private struct FileDetail: View {
             VStack(alignment: .leading, spacing: 16) {
                 header
                 attachedFile
+                if reprocessingQueued {
+                    Text("Добавлено в очередь. Прогресс — на Home; результат появится отдельной записью в Files.")
+                        .font(.geist(size: 12)).foregroundStyle(Theme.secondaryText)
+                }
+                if let player { FileAudioPlayer(player: player).frame(height: 160) }
+                if file.fileURL == nil {
+                    Text("Оригинал удалён: воспроизведение и повторная обработка недоступны.")
+                        .font(.geist(size: 12)).foregroundStyle(Theme.secondaryText)
+                }
                 if file.transcript.isEmpty {
                     Text("No transcript.").font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
                 } else {
                     TranscriptSummaryView(transcript: file.transcript, summary: $file.summary) {
                         try? modelContext.save()
                     }
-                    Text(file.transcript)
-                        .textSelection(.enabled)
-                        .font(.geist(size: 14)).foregroundStyle(Theme.primaryText)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if turns.isEmpty {
+                        Text(file.transcript).textSelection(.enabled)
+                            .font(.geist(size: 14)).foregroundStyle(Theme.primaryText)
+                    } else {
+                        ForEach(Array(turns.enumerated()), id: \.offset) { _, turn in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Button(FileTranscription.timestamp(turn.start)) {
+                                        player?.seek(to: CMTime(seconds: turn.start, preferredTimescale: 600),
+                                                     toleranceBefore: .zero, toleranceAfter: .zero)
+                                        player?.play()
+                                    }.disabled(player == nil)
+                                    Button((try? file.speakerDisplayName(turn.speakerID)) ?? turn.speakerID) {
+                                        editingSpeaker = turn.speakerID
+                                        speakerName = (try? file.speakerDisplayName(turn.speakerID)) ?? ""
+                                    }.buttonStyle(.plain).help("Переименовать спикера")
+                                }
+                                Text(turn.text).textSelection(.enabled).font(.geist(size: 14))
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                        }
+                    }
                 }
             }
             .padding(28)
@@ -114,7 +149,24 @@ private struct FileDetail: View {
         }
         .scrollContentBackground(.hidden)
         .background(Theme.windowBG)
-        .id(file.id)
+        .onAppear {
+            do { turns = try file.transcriptTurns() } catch { errorMessage = error.localizedDescription }
+            if let url = file.fileURL, FileManager.default.fileExists(atPath: url.path) { player = AVPlayer(url: url) }
+        }
+        .onDisappear { player?.pause(); player = nil }
+        .alert("Имя спикера", isPresented: Binding(get: { editingSpeaker != nil }, set: { if !$0 { editingSpeaker = nil } })) {
+            TextField("Имя", text: $speakerName)
+            Button("Сохранить") {
+                guard let id = editingSpeaker else { return }
+                do { try file.renameSpeaker(id, to: speakerName); try modelContext.save() }
+                catch { errorMessage = error.localizedDescription }
+                editingSpeaker = nil
+            }
+            Button("Отмена", role: .cancel) { editingSpeaker = nil }
+        }
+        .alert("Не удалось выполнить действие", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("OK") { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
     }
 
     private var header: some View {
@@ -149,6 +201,7 @@ private struct FileDetail: View {
             }
             Spacer()
             if !file.transcript.isEmpty {
+                Button("Экспорт") { exportTranscript() }.buttonStyle(.plain)
                 Button(action: copyTranscript) { Image(systemName: "doc.on.doc").font(.geist(size: 13)) }
                     .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).pointingCursor()
                     .help("Copy transcript")
@@ -167,6 +220,11 @@ private struct FileDetail: View {
                 Image(systemName: "paperclip").font(.geist(size: 13)).foregroundStyle(Theme.secondaryText)
                 Text(file.originalName).font(.geist(size: 13)).foregroundStyle(Theme.primaryText).lineLimit(1)
                 Spacer()
+                Button("Разделить по спикерам") {
+                    fileQueue.enqueue([url], mode: .speakers)
+                    reprocessingQueued = true
+
+                }.disabled(reprocessingQueued).help("Создать отдельную расшифровку, сохранив текущую запись и оригинал")
                 Button("Open") { NSWorkspace.shared.open(url) }
                     .buttonStyle(.plain).font(.geist(size: 12, weight: .medium)).foregroundStyle(Theme.accent).pointingCursor()
                 Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -190,13 +248,48 @@ private struct FileDetail: View {
     }
 
     private func copyTranscript() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(file.transcript, forType: .string)
+        do {
+            let text = try file.dialogueText()
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func exportTranscript() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = "\(file.title.isEmpty ? "Transcript" : file.title).txt"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try file.dialogueText().write(to: url, atomically: true, encoding: .utf8) }
+        catch { errorMessage = error.localizedDescription }
     }
 
     private func removeFile(_ url: URL) {
+        player?.pause()
+        player = nil
         try? FileManager.default.removeItem(at: url)
         file.storedFileName = ""
         try? modelContext.save()
+    }
+}
+
+/// Use native AVKit rather than the SwiftUI player overlay, whose metadata crashes on macOS 26.6.2.
+private struct FileAudioPlayer: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+        view.player?.pause()
+        view.player = nil
     }
 }

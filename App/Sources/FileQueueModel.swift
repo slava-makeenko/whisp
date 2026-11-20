@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Observation
 import SwiftData
 import WhispCore
@@ -40,8 +41,25 @@ final class FileQueueModel {
 
     func recordID(for jobID: UUID) -> UUID? { savedRecordIDs[jobID] }
 
-    func enqueue(_ urls: [URL]) {
-        Task { await queue.enqueue(urls) }
+    func enqueue(_ urls: [URL], mode: TranscriptionJob.Mode? = nil) {
+        for url in urls {
+            let selected: TranscriptionJob.Mode
+            if let mode { selected = mode }
+            else {
+                let alert = NSAlert()
+                alert.messageText = url.lastPathComponent
+                alert.informativeText = "Выберите формат расшифровки. Разделение по спикерам работает локально и занимает больше времени. При первом запуске потребуется скачать модели."
+                alert.addButton(withTitle: "Обычный текст")
+                alert.addButton(withTitle: "По спикерам")
+                alert.addButton(withTitle: "Отмена")
+                switch alert.runModal() {
+                case .alertFirstButtonReturn: selected = .plain
+                case .alertSecondButtonReturn: selected = .speakers
+                default: continue
+                }
+            }
+            Task { await queue.enqueue([url], mode: selected) }
+        }
     }
 
     func retry(_ id: UUID) {
@@ -73,6 +91,10 @@ final class FileQueueModel {
                     transcript: text,
                     originalName: original.lastPathComponent,
                     storedFileName: storedName)
+                if job.mode == .speakers {
+                    do { try record.replaceTurns(job.turns) }
+                    catch { return }
+                }
                 container.mainContext.insert(record)
                 try? container.mainContext.save()
                 self.savedRecordIDs[jobID] = record.id
