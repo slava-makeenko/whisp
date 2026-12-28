@@ -68,7 +68,7 @@ struct ConferencesView: View {
                 ContentUnavailableView {
                     Label("No conference recordings yet.", systemImage: "person.2.wave.2")
                 } description: {
-                    Text("Press your Conference hotkey (set in Settings → General) to record a meeting — your mic + the system audio. The first time, macOS asks for Audio Recording permission.")
+                    Text("Press your Meeting hotkey (set in Settings → General) to record a meeting — your mic + the system audio. The first time, macOS asks for Audio Recording permission.")
                 } actions: {
                     Button("Open Privacy Settings") { Self.openPrivacySettings() }
                         .buttonStyle(.bordered)

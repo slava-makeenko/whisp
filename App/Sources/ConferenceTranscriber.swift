@@ -12,7 +12,7 @@ enum ConferenceMode: String, CaseIterable, Identifiable {
     var title: LocalizedStringKey {
         switch self {
         case .mono:     "Mono"
-        case .duo:      "Duo (Я / Собеседник)"
+        case .duo:      "Duo (Me / Participant)"
         case .speakers: "Speakers (multiple participants)"
         }
     }
@@ -21,7 +21,7 @@ enum ConferenceMode: String, CaseIterable, Identifiable {
         switch self {
         case .mono:     "One combined transcript, no speaker split. Works for meetings of any length."
         case .duo:      "Splits you vs the remote side by audio channel. Best for 1-on-1, up to ~1 hour."
-        case .speakers: "Detects individual participants (Собеседник 1, 2…) on the remote side. Best for meetings up to ~20–30 min — diarization needs time and memory."
+        case .speakers: "Detects individual participants (Participant 1, 2…) on the remote side. Best for meetings up to ~20–30 min — diarization needs time and memory."
         }
     }
 }

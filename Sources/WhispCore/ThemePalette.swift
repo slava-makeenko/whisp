@@ -21,13 +21,13 @@ public enum ThemePalette: String, CaseIterable, Sendable, Identifiable {
         switch (self, dark) {
         case (.clayPaper, false):
             ThemeTokens(window: 0xF7F4EF, surface: 0xFFFFFF, text: 0x20212B, text2: 0x4A443F,
-                        muted: 0x6B645B, accent: 0x9E6752, onAccent: 0xFFFFFF, highlight: 0xFED7A5)
+                        muted: 0x6B645B, accent: 0x98634F, onAccent: 0xFFFFFF, highlight: 0xFED7A5)
         case (.clayPaper, true):
             ThemeTokens(window: 0x16161E, surface: 0x20212B, text: 0xF7F4EF, text2: 0xD6D0C6,
                         muted: 0xA9A296, accent: 0xC29984, onAccent: 0x20212B, highlight: 0xFED7A5)
         case (.graphiteClay, false):
             ThemeTokens(window: 0xF5F5F7, surface: 0xFFFFFF, text: 0x1D1D1F, text2: 0x3A3A3C,
-                        muted: 0x6E6E73, accent: 0xA8603F, onAccent: 0xFFFFFF, highlight: 0xF6D9C4)
+                        muted: 0x6E6E73, accent: 0xA55D3D, onAccent: 0xFFFFFF, highlight: 0xF6D9C4)
         case (.graphiteClay, true):
             ThemeTokens(window: 0x1C1C1E, surface: 0x2C2C2E, text: 0xF5F5F7, text2: 0xD1D1D6,
                         muted: 0x98989D, accent: 0xD98B66, onAccent: 0x1C1C1E, highlight: 0xF6D9C4)

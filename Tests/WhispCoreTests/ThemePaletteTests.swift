@@ -40,7 +40,7 @@ struct ThemePaletteTests {
         #expect(Contrast.ratio(tokens.text, tokens.surface) >= 7.0)
         #expect(Contrast.ratio(tokens.muted, tokens.window) >= 4.5)
         #expect(Contrast.ratio(tokens.onAccent, tokens.accent) >= 4.5)
-        #expect(Contrast.ratio(tokens.accent, tokens.window) >= 3.0)
+        #expect(Contrast.ratio(tokens.accent, tokens.window) >= 4.5)
     }
 
     @Test("black and white have contrast 21")

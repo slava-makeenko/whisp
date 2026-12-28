@@ -8,6 +8,7 @@ struct RootView: View {
         case files      = "Files"
         case conference = "Meetings"
         case powerMode  = "Power Mode"
+        case settings   = "Settings"
 
         var id: String { rawValue }
         var title: String { rawValue }
@@ -18,13 +19,13 @@ struct RootView: View {
             case .files:      "doc.text"
             case .conference: "person.2.wave.2"
             case .powerMode:  "bolt"
+            case .settings:   "gearshape"
             }
         }
     }
 
-    @State private var selection: Section? = .dashboard
+    @Binding var selection: Section?
     @Environment(DictationController.self) private var controller
-    @Environment(\.openSettings) private var openSettings
     @EnvironmentObject private var updater: UpdaterController
     @AppStorage(ThemePalette.storageKey) private var themePalette = ThemePalette.default.rawValue
     @AppStorage("colorScheme") private var colorSchemeRaw = "system"
@@ -68,7 +69,7 @@ struct RootView: View {
         .preferredColorScheme(preferredScheme)
         .id(themePalette)
         .onReceive(NotificationCenter.default.publisher(for: .whispOpenSettings)) { _ in
-            openSettings()
+            selection = .settings
         }
         .onReceive(NotificationCenter.default.publisher(for: .whispOpenHistory)) { _ in
             selection = .history
@@ -109,12 +110,36 @@ struct RootView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            UpdateSidebarCard(status: updater.status) {
-                updater.installUpdate()
+            VStack(spacing: 10) {
+                UpdateSidebarCard(status: updater.status) {
+                    updater.installUpdate()
+                }
+                .padding(.horizontal, 10)
+                settingsRow
             }
-            .padding(.horizontal, 10)
             .padding(.bottom, 10)
         }
+    }
+
+    /// Pinned under the list, so it repeats the list row's look.
+    private var settingsRow: some View {
+        let selected = selectedSection == .settings
+        return Button { selection = .settings } label: {
+            Label {
+                Text(LocalizedStringKey(Section.settings.title))
+                    .foregroundStyle(Theme.primaryText)
+            } icon: {
+                Image(systemName: Section.settings.symbol)
+                    .foregroundStyle(Theme.accent)
+            }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .background(Theme.accent.opacity(selected ? 0.22 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .padding(.horizontal, 8)
     }
 
     private func sidebarRow(_ section: Section) -> some View {
@@ -153,6 +178,7 @@ struct RootView: View {
         case .files:      FileTranscriptionsView()
         case .conference: ConferencesView()
         case .powerMode:  PowerModeView()
+        case .settings:   SettingsView()
         }
     }
 }

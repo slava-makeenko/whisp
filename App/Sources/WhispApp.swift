@@ -19,6 +19,8 @@ struct WhispApp: App {
     @State private var modelStore = LocalModelStore()
     @State private var onboarding = OnboardingModel(permissions: SystemPermissions())
     @StateObject private var updaterController = UpdaterController()
+    /// Owned here so ⌘, can pick Settings even while the main window is closed.
+    @State private var section: RootView.Section? = .dashboard
     @AppStorage("didOnboard") private var didOnboard = false
     @AppStorage("dictationLanguages") private var dictationLanguages = "en-US"
     @AppStorage("hotkeyKeyCode") private var hotkeyKeyCode = 49
@@ -233,7 +235,7 @@ struct WhispApp: App {
     }
 
     @ViewBuilder private var baseRoot: some View {
-        RootView()
+        RootView(selection: $section)
             .environmentObject(updaterController)
             .environment(controller)
             .environment(conferenceController)
@@ -255,9 +257,7 @@ struct WhispApp: App {
             }
     }
 
-    /// Apply-on-change handlers for settings. Attached to BOTH the main window and the Settings scene so
-    /// changes take effect even when the main window is closed (app running from the menu bar).
-    /// Safe to run twice when both are open: every apply* is idempotent (monitors stop() before start()).
+    /// Apply-on-change handlers for settings, which are edited in the main window.
     private func withSettingsHandlers<V: View>(_ view: V) -> some View {
         view
             .onChange(of: trimSilence) { applyTranscriptionOptions() }
@@ -294,18 +294,12 @@ struct WhispApp: App {
                 Button("Check for Updates…") { updaterController.checkForUpdates() }
                     .disabled(!updaterController.canCheckForUpdates)
             }
+            CommandGroup(replacing: .appSettings) {
+                OpenSettingsButton(section: $section)
+            }
             CommandGroup(replacing: .help) {
                 OpenHelpButton()
             }
-        }
-
-        Settings {
-            withSettingsHandlers(SettingsRootView())
-                .environmentObject(updaterController)
-                .environment(\.locale, appLocale)
-                .modelContainer(container)
-                .tint(Theme.accent)
-                .preferredColorScheme(preferredScheme)
         }
 
         Window("whisp Help", id: "help") {
@@ -438,13 +432,16 @@ struct WhispApp: App {
     }
 }
 
-private struct SettingsRootView: View {
-    @AppStorage(ThemePalette.storageKey) private var themePalette = ThemePalette.default.rawValue
+private struct OpenSettingsButton: View {
+    @Binding var section: RootView.Section?
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        SettingsView()
-            .id(themePalette)
-            .frame(width: 720, height: 560)
+        Button("Settings…") {
+            section = .settings
+            openWindow(id: "main")
+        }
+        .keyboardShortcut(",")
     }
 }
 
@@ -462,7 +459,6 @@ private struct MenuBarContent: View {
     @Environment(DictationController.self) private var controller
     @Environment(ConferenceController.self) private var conference
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
     @AppStorage("dictationLanguages") private var dictationLanguages = "en-US"
     @AppStorage("enhancementStyle") private var enhancementStyle = "auto"
 
@@ -504,11 +500,6 @@ private struct MenuBarContent: View {
             }
         }
         Divider()
-        Button("Settings…") {
-            NSApp.activate(ignoringOtherApps: true)
-            openSettings()
-        }
-        .keyboardShortcut(",")
         Button("Quit whisp") { NSApplication.shared.terminate(nil) }
             .keyboardShortcut("q")
     }

@@ -70,7 +70,7 @@ struct OnboardingView: View {
     private var conferencePage: some View {
         featurePage(
             icon: "person.2.wave.2", title: "Record meetings",
-            subtitle: "Press your Conference hotkey to capture your mic **and** the system audio of any call — Meet, Zoom, Telemost. On stop, whisp transcribes it and can tell participants apart.",
+            subtitle: "Press your Meeting hotkey to capture your mic **and** the system audio of any call — Meet, Zoom, Telemost. On stop, whisp transcribes it and can tell participants apart.",
             highlight: "Conference",
             bullets: ["No bot joins the call — it records locally",
                       "Speaker modes in Settings → Audio: Mono · Duo · Speakers",

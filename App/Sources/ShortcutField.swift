@@ -16,7 +16,7 @@ struct ShortcutField: View {
                 .frame(minWidth: 150)
                 .foregroundStyle(recording ? .secondary : .primary)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.whisp())
         .onDisappear(perform: stopRecording)
     }
 

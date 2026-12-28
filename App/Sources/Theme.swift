@@ -68,6 +68,8 @@ enum Theme {
     static let inputBG  = adaptive(Fluid.neutral100, Fluid.neutral700)
     static let groupBG  = adaptive(Fluid.neutral100, Fluid.neutral700)
 
+    static let controlBG = adaptive(.white, NSColor.white.withAlphaComponent(0.07))
+
     // Text
     static let primaryText   = paletteColor { $0.text }  // --text
     static let secondaryText = paletteColor { $0.text2 } // --text-secondary
