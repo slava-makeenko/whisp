@@ -165,3 +165,11 @@ jobs:
 
             The appcast and DMG are EdDSA-signed with Sparkle, but the macOS app
             itself is intentionally unsigned/not notarized for this private build.
+
+      # `production` always is the latest release. Moves forward only: rebuilding an old tag is refused.
+      - name: Move production to this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/production" \
+            -f sha="$(git rev-parse HEAD)" -F force=false
