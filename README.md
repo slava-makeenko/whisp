@@ -44,6 +44,8 @@ native Swift and about **15 MB**.
 
 - **Meetings without a bot** — record your microphone and the call's sound from any app, get a
   transcript split by speaker, and keep the audio. A recording survives even a crash.
+- **Find any moment** — ⌘K searches dictations, files and meetings at once and opens the exact line;
+  click the time next to it to hear it.
 - **Meeting notes** — every meeting is also saved as a Markdown file, in a folder you choose.
 - **Files** — drop audio or video to get a transcript, plain or by speaker with timecodes.
 - **Three on-device engines** — FluidAudio Parakeet (default, multilingual), WhisperKit,

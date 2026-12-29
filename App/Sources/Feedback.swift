@@ -103,10 +103,3 @@ extension ModelContext {
         catch { Feedback.shared.toast(L10n.text("Couldn't save the change. Check free disk space."), .warning) }
     }
 }
-
-extension [String] {
-    /// Whether any of the texts contains what was typed into a search field.
-    func match(_ search: String) -> Bool {
-        contains { $0.range(of: search, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil }
-    }
-}

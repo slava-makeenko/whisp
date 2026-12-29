@@ -34,8 +34,7 @@ public actor FluidAudioBackend: TranscriptionService {
                 do {
                     var samples: [Float] = []
                     for try await chunk in audio { samples.append(contentsOf: chunk.samples) }
-                    let text = try await self.transcribe(samples: samples)
-                    continuation.yield(.final(TranscriptionResult(text: text, segments: [], backend: self.id)))
+                    continuation.yield(.final(try await self.transcribe(samples: samples)))
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -52,9 +51,9 @@ public actor FluidAudioBackend: TranscriptionService {
         return TranscriptionResult(text: result.text, segments: [], backend: id)
     }
 
-    private func transcribe(samples: [Float]) async throws -> String {
+    private func transcribe(samples: [Float]) async throws -> TranscriptionResult {
         guard let manager else { throw TranscriptionError.modelMissing }
-        guard !samples.isEmpty else { return "" }
+        guard !samples.isEmpty else { return TranscriptionResult(text: "", segments: [], backend: id) }
         // Parakeet rejects clips shorter than ~0.3 s (ASRError.invalidAudioData); pad a short
         // utterance with trailing silence so brief words still transcribe.
         let minSamples = 8000   // 0.5 s at 16 kHz — comfortably above the engine's minimum
@@ -64,6 +63,7 @@ public actor FluidAudioBackend: TranscriptionService {
         let layers = await manager.decoderLayerCount
         var state = try TdtDecoderState(decoderLayers: layers)
         let result = try await manager.transcribe(frames, decoderState: &state)
-        return result.text
+        let tokens = (result.tokenTimings ?? []).map { (text: $0.token, start: $0.startTime, end: $0.endTime) }
+        return TranscriptionResult(text: result.text, segments: Phrases.split(result.text, tokens: tokens), backend: id)
     }
 }

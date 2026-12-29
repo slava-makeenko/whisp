@@ -61,6 +61,10 @@ final class AppRuntime {
 
     /// The visible section of the main window. Lives here so ⌘, and shortcuts can choose it first.
     var section: RootView.Section? = .dashboard
+    /// Whether the search panel is open over the main window.
+    var isSearching = false
+    /// The search result to show next; taken by the section it belongs to.
+    var searchRequest: SearchRequest?
     /// The Settings tab to show next; cleared once shown.
     var requestedSettings: SettingsView.SettingsCategory?
     /// Why a shortcut doesn't work, as an English key for the UI to translate.
@@ -196,6 +200,17 @@ final class AppRuntime {
     }
 
     // MARK: - Window
+
+    func search() {
+        show(section ?? .dashboard)
+        isSearching = true
+    }
+
+    func takeSearchRequest(for source: SearchHit.Source) -> SearchRequest? {
+        guard let request = searchRequest, request.hit.source == source else { return nil }
+        searchRequest = nil
+        return request
+    }
 
     /// Opens Settings on a given tab.
     func showSettings(_ category: SettingsView.SettingsCategory) {

@@ -209,6 +209,9 @@ struct WhispApp: App {
             CommandGroup(replacing: .appSettings) {
                 OpenSettingsButton(runtime: runtime)
             }
+            CommandGroup(after: .textEditing) {
+                Button("Search Everywhere…") { runtime.search() }.keyboardShortcut("k")
+            }
             CommandGroup(replacing: .help) {
                 OpenHelpButton()
             }

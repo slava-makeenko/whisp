@@ -94,13 +94,19 @@ public protocol TranscriptionService: Sendable {
 extension TranscriptionService {
     /// Decodes one piece of 16 kHz mono audio.
     public func recognize(_ samples: [Float], options: TranscriptionOptions) async throws -> String {
+        try await recognizePhrases(samples, options: options).text
+    }
+
+    /// Same, with the time of every phrase from the start of `samples` — empty when the engine doesn't tell.
+    public func recognizePhrases(_ samples: [Float], options: TranscriptionOptions) async throws
+        -> (text: String, phrases: [TranscriptionSegment]) {
         let (audio, continuation) = AudioStream.makeStream()
         continuation.yield(AudioChunk(samples: samples, sampleRate: 16_000))
         continuation.finish()
-        var text = ""
+        var final: TranscriptionResult?
         for try await event in stream(audio, options: options) {
-            if case .final(let result) = event { text = result.text }
+            if case .final(let result) = event { final = result }
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (final?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", final?.segments ?? [])
     }
 }

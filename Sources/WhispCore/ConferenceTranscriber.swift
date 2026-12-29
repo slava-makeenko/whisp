@@ -15,16 +15,18 @@ public enum ConferenceTranscriptionError: Error, Sendable {
 }
 
 /// Transcribes a meeting recording (stereo: L = mic = "Я", R = system = remote side) into a
-/// chronological, speaker-labelled transcript. Reports the text so far after every window; throws
-/// instead of ending quietly, so "nothing was said" and "it didn't work" never look the same.
+/// chronological, speaker-labelled transcript, one line per reply. Reports the text so far after every
+/// window; throws instead of ending quietly, so "nothing was said" and "it didn't work" never look the same.
 public struct ConferenceTranscriber: Sendable {
     public struct Update: Sendable, Equatable {
         public let progress: Double   // 0…1
         public let text: String
+        public let starts: [Double]   // seconds, one per line of `text`
     }
 
     public struct Result: Sendable, Equatable {
         public let text: String
+        public let starts: [Double]   // seconds, one per line of `text`
         /// Pieces of speech the engine couldn't decode even on a second attempt.
         public let skippedFragments: Int
         /// `speakers` was asked for, but participants couldn't be told apart.
@@ -33,7 +35,8 @@ public struct ConferenceTranscriber: Sendable {
 
     public typealias Diarize = @Sendable ([Float]) async throws -> [DiarizedSegment]
 
-    private struct Turn { let start: Double; let label: String; let text: String }
+    /// Something said without interruption. `label` is nil when speakers aren't told apart.
+    struct Phrase { var start: Double; var end: Double; let label: String?; var text: String }
     private static let windowSeconds = 15.0
 
     private let router: TranscriptionRouter
@@ -71,18 +74,20 @@ public struct ConferenceTranscriber: Sendable {
                                     onUpdate: @Sendable (Update) async -> Void) async throws -> Result {
         let reader = try reader(url, mode == .duo ? .stereo : .mono)
         var pieces = Pieces()
-        var lines: [String] = []
+        var said: [Phrase] = []
         while let window = try reader.next() {
             for (channel, samples) in window.channels.enumerated() {
                 try Task.checkCancellation()
-                guard let text = await recognize(samples, backend: backend, pieces: &pieces) else { continue }
-                lines.append(mode == .mono ? text : (channel == 0 ? "Я: " : "Собеседник: ") + text)
+                said += await recognize(samples, from: window.start, backend: backend, pieces: &pieces,
+                                        label: mode == .mono ? nil : channel == 0 ? "Я" : "Собеседник")
             }
             let end = window.start + Double(window.channels[0].count) / AudioWindowReader.sampleRate
-            await onUpdate(Update(progress: min(1, end / reader.duration), text: lines.joined(separator: "\n")))
+            let (text, starts) = Self.dialogue(said)
+            await onUpdate(Update(progress: min(1, end / reader.duration), text: text, starts: starts))
         }
         try pieces.throwIfNothingWorked()
-        return Result(text: lines.joined(separator: "\n"), skippedFragments: pieces.failed, speakersNotSeparated: false)
+        let (text, starts) = Self.dialogue(said)
+        return Result(text: text, starts: starts, skippedFragments: pieces.failed, speakersNotSeparated: false)
     }
 
     // MARK: - Speakers (full-array diarization)
@@ -90,9 +95,10 @@ public struct ConferenceTranscriber: Sendable {
     private func transcribeSpeakers(_ url: URL, backend: any TranscriptionService,
                                     onUpdate: @Sendable (Update) async -> Void) async throws -> Result {
         var pieces = Pieces()
-        var turns: [Turn] = []
-        func text() -> String {
-            turns.sorted { $0.start < $1.start }.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
+        var said: [Phrase] = []
+        func update(_ progress: Double) async {
+            let (text, starts) = Self.dialogue(said)
+            await onUpdate(Update(progress: progress, text: text, starts: starts))
         }
 
         // Mic ("Я") window by window, so it interleaves by time with the remote side. The system side
@@ -102,14 +108,12 @@ public struct ConferenceTranscriber: Sendable {
         var remoteWindows: [(start: Double, range: Range<Int>)] = []
         while let window = try reader.next() {
             try Task.checkCancellation()
-            if let said = await recognize(window.channels[0], backend: backend, pieces: &pieces) {
-                turns.append(Turn(start: window.start, label: "Я", text: said))
-            }
+            said += await recognize(window.channels[0], from: window.start, backend: backend, pieces: &pieces, label: "Я")
             if window.channels.count > 1 {
                 remoteWindows.append((window.start, system.count..<(system.count + window.channels[1].count)))
                 system.append(contentsOf: window.channels[1])
             }
-            await onUpdate(Update(progress: min(0.5, window.start / reader.duration / 2), text: text()))
+            await update(min(0.5, window.start / reader.duration / 2))
         }
 
         var separated = true
@@ -127,17 +131,38 @@ public struct ConferenceTranscriber: Sendable {
             var labels: [String: String] = separated ? [:] : ["": "Собеседник"]
             for (index, span) in spans.enumerated() {
                 try Task.checkCancellation()
-                if !span.range.isEmpty,
-                   let said = await recognize(Array(system[span.range]), backend: backend, pieces: &pieces) {
+                if !span.range.isEmpty {
                     let label = labels[span.speaker] ?? "Собеседник \(labels.count + 1)"
-                    labels[span.speaker] = label
-                    turns.append(Turn(start: span.start, label: label, text: said))
+                    let phrases = await recognize(Array(system[span.range]), from: span.start, backend: backend,
+                                                  pieces: &pieces, label: label)
+                    if !phrases.isEmpty { labels[span.speaker] = label }
+                    said += phrases
                 }
-                await onUpdate(Update(progress: 0.5 + 0.5 * Double(index + 1) / Double(spans.count), text: text()))
+                await update(0.5 + 0.5 * Double(index + 1) / Double(spans.count))
             }
         }
         try pieces.throwIfNothingWorked()
-        return Result(text: text(), skippedFragments: pieces.failed, speakersNotSeparated: !separated)
+        let (text, starts) = Self.dialogue(said)
+        return Result(text: text, starts: starts, skippedFragments: pieces.failed, speakersNotSeparated: !separated)
+    }
+
+    // MARK: - Lines
+
+    /// Phrases in the order they were said. One speaker's phrases share a line until someone else speaks,
+    /// a long pause, or a line gets too long to find a moment in.
+    static func dialogue(_ phrases: [Phrase]) -> (text: String, starts: [Double]) {
+        var lines: [Phrase] = []
+        for phrase in phrases.sorted(by: { $0.start < $1.start }) {
+            if let last = lines.last, last.label == phrase.label,
+               phrase.start - last.end < 3, phrase.end - last.start <= 20 {
+                lines[lines.count - 1].text += " " + phrase.text
+                lines[lines.count - 1].end = max(last.end, phrase.end)
+            } else {
+                lines.append(phrase)
+            }
+        }
+        return (lines.map { line in line.label.map { "\($0): \(line.text)" } ?? line.text }.joined(separator: "\n"),
+                lines.map(\.start))
     }
 
     // MARK: - Recognition
@@ -150,17 +175,31 @@ public struct ConferenceTranscriber: Sendable {
         }
     }
 
-    /// Text of one piece, or nil when it holds no speech or can't be decoded. One bad piece must not
-    /// cost the rest of an hour-long meeting, so failures are counted and reported, not thrown.
-    private func recognize(_ samples: [Float], backend: any TranscriptionService, pieces: inout Pieces) async -> String? {
-        guard Self.rms(samples[...]) > SpeechCoverage.threshold else { return nil }
+    /// What was said in one piece that begins at `from`; empty when it holds no speech or can't be
+    /// decoded. One bad piece must not cost the rest of an hour-long meeting, so failures are counted
+    /// and reported, not thrown.
+    private func recognize(_ samples: [Float], from: Double, backend: any TranscriptionService,
+                           pieces: inout Pieces, label: String?) async -> [Phrase] {
+        guard Self.rms(samples[...]) > SpeechCoverage.threshold else { return [] }
         for _ in 0..<2 {
-            guard let text = try? await backend.recognize(samples, options: options) else { continue }
+            guard var (text, phrases) = try? await backend.recognizePhrases(samples, options: options) else { continue }
             pieces.succeeded += 1
-            return text.isEmpty ? nil : await correct(text)
+            guard !text.isEmpty else { return [] }
+            if phrases.isEmpty {   // the engine doesn't tell when: from the first sound to the last
+                let loud = SpeechCoverage.loudness(samples).map { $0 > SpeechCoverage.threshold }
+                let step = Double(SpeechCoverage.frame) / AudioWindowReader.sampleRate
+                phrases = [.init(text: text, start: Double(loud.firstIndex(of: true) ?? 0) * step,
+                                 end: Double((loud.lastIndex(of: true) ?? loud.count - 1) + 1) * step)]
+            }
+            var said: [Phrase] = []
+            for phrase in phrases {
+                let words = await correct(phrase.text).split(whereSeparator: \.isNewline).joined(separator: " ")
+                if !words.isEmpty { said.append(Phrase(start: from + phrase.start, end: from + phrase.end, label: label, text: words)) }
+            }
+            return said
         }
         pieces.failed += 1
-        return nil
+        return []
     }
 
     private static func rms(_ samples: ArraySlice<Float>) -> Float {

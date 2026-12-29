@@ -8,7 +8,10 @@ public final class Conference {
     public var id: UUID = UUID()
     public var createdAt: Date = Date.now
     public var title: String = ""
-    public var transcript: String = ""
+    public private(set) var transcript: String = ""
+    /// JSON array with the start of every transcript line in seconds. Optional, so existing stores migrate;
+    /// nil for meetings transcribed before line times existed.
+    public private(set) var lineStartsData: Data?
     /// File name relative to `AppConstants.conferenceRecordingsDirectory()` — never an absolute URL,
     /// so the store survives the container moving.
     public var audioFileName: String = ""
@@ -57,6 +60,32 @@ extension Conference {
     public var status: Status {
         get { Status(rawValue: statusRaw) ?? .finished }
         set { statusRaw = newValue.rawValue }
+    }
+
+    /// One line of the transcript; `start` is in seconds from the beginning of the recording.
+    public struct Line: Sendable, Equatable {
+        public let speaker: String?
+        public let text: String
+        public let start: Double?
+    }
+
+    public var lines: [Line] {
+        let raw = transcript.split(separator: "\n")
+        let starts = lineStartsData.flatMap { try? JSONDecoder().decode([Double].self, from: $0) } ?? []
+        return raw.enumerated().map { index, line in
+            let turn = SpeakerNames.speakerLine(line)
+            return Line(speaker: turn?.speaker, text: turn?.text ?? String(line),
+                        start: starts.count == raw.count ? starts[index] : nil)
+        }
+    }
+
+    /// The text and the times of its lines only ever change together.
+    public func setTranscript(_ text: String, starts: [Double]) {
+        let times = text.isEmpty ? nil : try? JSONEncoder().encode(starts)
+        guard transcript != text || lineStartsData != times else { return }
+        transcript = text
+        lineStartsData = times
+        wordCount = text.split(whereSeparator: \.isWhitespace).count
     }
 
     /// Absolute URL of the recording, resolved at read time from the relative file name.

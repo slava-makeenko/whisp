@@ -24,6 +24,9 @@ struct HelpView: View {
                     Divider().overlay(Theme.hairline)
                     helpRow("Find your text & tweak settings",
                             "Recent dictations show on Home; everything lives in History (searchable, exportable). Change hotkeys, languages, and the microphone in Settings.")
+                    Divider().overlay(Theme.hairline)
+                    helpRow("Search everywhere",
+                            "Press ⌘K to search dictations, files and meetings at once. In a meeting, click the time next to a line to hear that moment.")
                 }
 
                 CardSection("Smarter formatting with a cloud key") {

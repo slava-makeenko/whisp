@@ -314,7 +314,7 @@ final class ConferenceController {
                 Feedback.shared.toast(L10n.text("No speech was found. The previous transcript is kept."), .warning)
                 return
             }
-            setTranscript(result.text, of: meeting)
+            meeting.setTranscript(result.text, starts: result.starts)
             meeting.status = result.text.isEmpty ? .noSpeech : .finished
             if result.skippedFragments > 0 { addNote(Self.skippedNote, to: meeting) }
             if result.speakersNotSeparated { addNote(Self.speakersNote, to: meeting) }
@@ -335,13 +335,7 @@ final class ConferenceController {
     private func show(_ update: ConferenceTranscriber.Update, for id: UUID, partialText: Bool) {
         guard activities[id] != nil, let meeting = meeting(id) else { return }
         activities[id] = .transcribing(update.progress)
-        if partialText { setTranscript(update.text, of: meeting) }
-    }
-
-    private func setTranscript(_ text: String, of meeting: Conference) {
-        guard meeting.transcript != text else { return }
-        meeting.transcript = text
-        meeting.wordCount = text.split(whereSeparator: \.isWhitespace).count
+        if partialText { meeting.setTranscript(update.text, starts: update.starts) }
     }
 
     private func addNote(_ note: String, to meeting: Conference) {

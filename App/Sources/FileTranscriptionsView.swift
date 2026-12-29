@@ -11,7 +11,9 @@ struct FileTranscriptionsView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(FileQueueModel.self) private var queue
     @Environment(SummaryStore.self) private var summaryStore
+    @Environment(AppRuntime.self) private var runtime
     @State private var pendingDeletion: FileTranscription?
+    @State private var focus: SearchRequest?
     @State private var dropTargeted = false
     @Query(sort: \FileTranscription.createdAt, order: .reverse) private var files: [FileTranscription]
     @State private var selection: UUID?
@@ -53,6 +55,8 @@ struct FileTranscriptionsView: View {
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { queue.enqueue($0); return true }
         .onAppear { if !showRequested(), selection == nil { selection = files.first?.id } }
         .onChange(of: queue.requestedRecordID) { showRequested() }
+        .onChange(of: runtime.searchRequest) { showRequested() }
+        .onChange(of: selection) { _, id in if focus?.hit.recordID != id { focus = nil } }
         .onChange(of: filtered.map(\.id)) { _, ids in
             if let selection, !ids.contains(selection) { self.selection = nil }
         }
@@ -65,8 +69,14 @@ struct FileTranscriptionsView: View {
         }
     }
 
-    /// Selects the record another section asked for ("Open" on a finished job).
+    /// Selects the record another section asked for ("Open" on a finished job, a ⌘K search result).
     @discardableResult private func showRequested() -> Bool {
+        if let request = runtime.takeSearchRequest(for: .file) {
+            searchText = request.query
+            selection = request.hit.recordID
+            focus = request
+            return true
+        }
         guard let id = queue.requestedRecordID else { return false }
         queue.requestedRecordID = nil
         searchText = ""
@@ -103,6 +113,7 @@ struct FileTranscriptionsView: View {
                 }
             }
         }
+        .scrolls(to: selection)
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
         .background(Theme.windowBG)
@@ -122,7 +133,7 @@ struct FileTranscriptionsView: View {
 
     @ViewBuilder private var detail: some View {
         if let file = selected {
-            FileDetail(file: file) { pendingDeletion = file }.id(file.id)
+            FileDetail(file: file, query: searchText, focus: focus) { pendingDeletion = file }.id(file.id)
         } else {
             Text("Select a transcription")
                 .font(.title3).foregroundStyle(Theme.secondaryText)
@@ -157,6 +168,9 @@ private struct FileRow: View {
 
 private struct FileDetail: View {
     @Bindable var file: FileTranscription
+    let query: String
+    /// The search result that led here.
+    let focus: SearchRequest?
     let onDelete: () -> Void
     @Environment(\.modelContext) private var modelContext
     @Environment(FileQueueModel.self) private var fileQueue
@@ -173,6 +187,23 @@ private struct FileDetail: View {
     @FocusState private var titleFocused: Bool
 
     var body: some View {
+        ScrollViewReader { proxy in
+            page.task(id: focus) {
+                guard let hit = focus?.hit, let line = hit.line else { return }
+                if let start = hit.start { seek(to: start) }
+                proxy.scrollTo(line, anchor: .center)
+                // A page that has just opened gets its lines a moment later.
+                try? await Task.sleep(for: .milliseconds(100))
+                proxy.scrollTo(line, anchor: .center)
+            }
+        }
+    }
+
+    private func seek(to seconds: Double) {
+        player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
@@ -188,24 +219,25 @@ private struct FileDetail: View {
                     TranscriptSummaryView(id: file.id, transcript: (try? file.dialogueText(label: Self.label)) ?? file.transcript,
                                           summary: file.summary, save: saveSummary)
                     if turns.isEmpty {
-                        Text(file.transcript).textSelection(.enabled)
+                        Text(file.transcript.highlighting(query)).textSelection(.enabled)
                             .font(.title3).foregroundStyle(Theme.primaryText)
                     } else {
-                        ForEach(Array(turns.enumerated()), id: \.offset) { _, turn in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Button(FileTranscription.timestamp(turn.start)) {
-                                        player?.seek(to: CMTime(seconds: turn.start, preferredTimescale: 600),
-                                                     toleranceBefore: .zero, toleranceAfter: .zero)
-                                        player?.play()
-                                    }.buttonStyle(.whisp(.link)).monospacedDigit().disabled(player == nil).help("Play from here")
-                                    Button(speakerNames[turn.speakerID] ?? turn.speakerID) {
-                                        editingSpeaker = turn.speakerID
-                                        speakerName = speakerNames[turn.speakerID] ?? ""
-                                    }.buttonStyle(.whisp(.link)).help("Rename speaker")
-                                }
-                                Text(turn.text).textSelection(.enabled).font(.title3)
-                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            ForEach(Array(turns.enumerated()), id: \.offset) { _, turn in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Button(FileTranscription.timestamp(turn.start)) {
+                                            seek(to: turn.start)
+                                            player?.play()
+                                        }.buttonStyle(.whisp(.link)).monospacedDigit().disabled(player == nil).help("Play from here")
+                                        Button(speakerNames[turn.speakerID] ?? turn.speakerID) {
+                                            editingSpeaker = turn.speakerID
+                                            speakerName = speakerNames[turn.speakerID] ?? ""
+                                        }.buttonStyle(.whisp(.link)).help("Rename speaker")
+                                    }
+                                    Text(turn.text.highlighting(query)).textSelection(.enabled).font(.title3)
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                            }
                         }
                     }
                 }

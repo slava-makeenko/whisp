@@ -65,6 +65,7 @@ struct RootView: View {
             }
             .sharedBackgroundVisibility(.hidden)   // the button draws its own capsule
         }
+        .overlay { if runtime.isSearching { GlobalSearch() } }
         .tint(Theme.accent)
         .preferredColorScheme(preferredScheme)
         .id(themePalette)
@@ -84,6 +85,7 @@ struct RootView: View {
 
     private var sidebar: some View {
         List {
+            searchRow
             SwiftUI.Section("Library") {
                 ForEach([Section.dashboard, .history, .files, .conference]) { section in
                     sidebarRow(section)
@@ -135,6 +137,23 @@ struct RootView: View {
         .buttonStyle(.hover())
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .padding(.horizontal, 8)
+    }
+
+    private var searchRow: some View {
+        Button { runtime.search() } label: {
+            HStack {
+                Label {
+                    Text("Search everywhere").foregroundStyle(Theme.primaryText)
+                } icon: {
+                    Image(systemName: "magnifyingglass")
+                }
+                Spacer()
+                Text(verbatim: "⌘K").font(.callout).foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.hover(outset: 5))
+        .listItemTint(Theme.accent)
     }
 
     private func sidebarRow(_ section: Section) -> some View {

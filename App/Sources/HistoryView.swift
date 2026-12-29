@@ -17,6 +17,7 @@ struct HistoryView: View {
     }
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(AppRuntime.self) private var runtime
     @Query(sort: \Transcription.createdAt, order: .reverse) private var items: [Transcription]
     // SceneStorage so a palette change (which re-creates the root via .id) keeps this state.
     @SceneStorage("history.search") private var searchText = ""
@@ -56,6 +57,7 @@ struct HistoryView: View {
                 }
             }
         }
+        .scrolls(to: selection)
         .onDeleteCommand { if let selected { delete(selected) } }
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
@@ -89,12 +91,22 @@ struct HistoryView: View {
             if let selection, ids.contains(selection) { return }
             selection = ids.first
         }
+        .onChange(of: runtime.searchRequest) { showRequested() }
         .onAppear {
-            if selected == nil, let first = filtered.first {
+            if !showRequested(), selected == nil, let first = filtered.first {
                 selection = first.id
                 inspectorPresented = true
             }
         }
+    }
+
+    /// Shows the dictation chosen in the ⌘K search.
+    @discardableResult private func showRequested() -> Bool {
+        guard let request = runtime.takeSearchRequest(for: .dictation) else { return false }
+        searchText = request.query
+        selection = request.hit.recordID
+        inspectorPresented = true
+        return true
     }
 
     @ViewBuilder private func dayTitle(_ day: Date) -> some View {
@@ -119,7 +131,7 @@ struct HistoryView: View {
                     .help("Copy")
             }
             ScrollView {
-                Text(item.text).font(.title3).foregroundStyle(Theme.primaryText)
+                Text(item.text.highlighting(searchText)).font(.title3).foregroundStyle(Theme.primaryText)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -159,8 +171,7 @@ struct HistoryView: View {
     }
 
     private func sourceAppName(for item: Transcription) -> String {
-        guard let bundleID = item.appBundleID else { return L10n.text("Unknown app") }
-        return HistoryAppNames.name(for: bundleID)
+        HistoryAppNames.name(for: item.appBundleID)
     }
 
     private func copy(_ item: Transcription) {
@@ -202,12 +213,13 @@ struct HistoryView: View {
     }
 }
 
-/// Shared by search, rows and inspector; missing apps are cached as bundle IDs too.
+/// Shared by both searches, rows and inspector; missing apps are cached as bundle IDs too.
 @MainActor
-private enum HistoryAppNames {
+enum HistoryAppNames {
     private static var cache: [String: String] = [:]
 
-    static func name(for bundleID: String) -> String {
+    static func name(for bundleID: String?) -> String {
+        guard let bundleID else { return L10n.text("Unknown app") }
         if let cached = cache[bundleID] { return cached }
         let name: String
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
@@ -234,30 +246,13 @@ private struct HistoryEntryRow: View {
                 Text(item.createdAt, format: .dateTime.hour().minute())
                     .font(.callout.monospacedDigit()).foregroundStyle(Theme.secondaryText)
             }
-            Text(highlighted).font(.body).foregroundStyle(Theme.primaryText).lineLimit(2)
+            Text(item.text.highlighting(query)).font(.body).foregroundStyle(Theme.primaryText).lineLimit(2)
         }
         .padding(.vertical, 8).padding(.horizontal, 12)
         .contextMenu {
             Button("Copy", systemImage: "doc.on.doc", action: copy)
             Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
         }
-    }
-
-    private var highlighted: AttributedString {
-        var attributed = AttributedString(item.text)
-        guard !query.isEmpty else { return attributed }
-        let text = item.text
-        var from = text.startIndex
-        while from < text.endIndex,
-              let r = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive], range: from..<text.endIndex, locale: .current),
-              !r.isEmpty {
-            if let lo = AttributedString.Index(r.lowerBound, within: attributed),
-               let hi = AttributedString.Index(r.upperBound, within: attributed) {
-                attributed[lo..<hi].backgroundColor = Theme.peach
-            }
-            from = r.upperBound
-        }
-        return attributed
     }
 
     private func copy() {

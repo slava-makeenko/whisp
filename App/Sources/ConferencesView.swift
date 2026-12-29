@@ -14,10 +14,12 @@ struct ConferencesView: View {
     @Environment(EchoCleaningStore.self) private var echoCleaningStore
     @Environment(SummaryStore.self) private var summaryStore
     @Environment(ConferenceController.self) private var controller
+    @Environment(AppRuntime.self) private var runtime
     @Query(sort: \Conference.createdAt, order: .reverse) private var conferences: [Conference]
     @State private var pendingDeletion: Conference?
     @State private var selection: UUID?
     @State private var searchText = ""
+    @State private var focus: SearchRequest?
 
     private var selected: Conference? { conferences.first { $0.id == selection } }
 
@@ -33,7 +35,9 @@ struct ConferencesView: View {
         }
         .background(Theme.windowBG)
         .searchable(text: $searchText, prompt: "Search")
-        .onAppear { if selection == nil { selection = conferences.first?.id } }
+        .onAppear { if !showRequested(), selection == nil { selection = conferences.first?.id } }
+        .onChange(of: runtime.searchRequest) { showRequested() }
+        .onChange(of: selection) { _, id in if focus?.hit.recordID != id { focus = nil } }
         .onChange(of: filtered.map(\.id)) { _, ids in
             if let selection, !ids.contains(selection) { self.selection = nil }
         }
@@ -47,6 +51,15 @@ struct ConferencesView: View {
         } message: { _ in
             Text("The recording, its transcript and note will be deleted from this Mac. This can't be undone.")
         }
+    }
+
+    /// Shows the meeting, and the line, chosen in the ⌘K search.
+    @discardableResult private func showRequested() -> Bool {
+        guard let request = runtime.takeSearchRequest(for: .meeting) else { return false }
+        searchText = request.query
+        selection = request.hit.recordID
+        focus = request
+        return true
     }
 
     private var filtered: [Conference] {
@@ -77,6 +90,7 @@ struct ConferencesView: View {
                 }
             }
         }
+        .scrolls(to: selection)
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
         .background(Theme.windowBG)
@@ -96,7 +110,7 @@ struct ConferencesView: View {
 
     @ViewBuilder private var detail: some View {
         if let conf = selected {
-            ConferenceDetail(conference: conf) { pendingDeletion = conf }.id(conf.id)
+            ConferenceDetail(conference: conf, query: searchText, focus: focus) { pendingDeletion = conf }.id(conf.id)
         } else {
             Text("Select a meeting")
                 .font(.title3).foregroundStyle(Theme.secondaryText)
@@ -215,7 +229,7 @@ private struct ConferenceRow: View {
                 }
                 .font(.callout)
             } else {
-                Text(SpeakerNames.readable(conference)).font(.callout).foregroundStyle(Theme.secondaryText).lineLimit(2)
+                Text(SpeakerNames.readable(conference, lines: 3)).font(.callout).foregroundStyle(Theme.secondaryText).lineLimit(2)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -231,6 +245,9 @@ private struct ConferenceDetail: View {
     }
 
     @Bindable var conference: Conference
+    let query: String
+    /// The search result that led here.
+    let focus: SearchRequest?
     let onDelete: () -> Void
     @Environment(\.modelContext) private var modelContext
     @Environment(EchoCleaningStore.self) private var echoCleaningStore
@@ -239,6 +256,7 @@ private struct ConferenceDetail: View {
     @State private var draftTitle = ""
     @State private var isRenamingSpeakers = false
     @State private var audioVersion: AudioVersion = .original
+    @State private var player = MeetingPlayer()
     private var isCleaningEcho: Bool { echoCleaningStore[conference.id].task != nil }
     private var echoCleaningError: String? { echoCleaningStore[conference.id].errorMessage }
     /// Speaker names being typed. Kept out of the model until "Done" so the transcript doesn't
@@ -247,6 +265,21 @@ private struct ConferenceDetail: View {
     @FocusState private var titleFocused: Bool
 
     var body: some View {
+        ScrollViewReader { proxy in
+            page.task(id: focus) {
+                guard let hit = focus?.hit, let line = hit.line else { return }
+                if let start = hit.start { player.seek(to: start) }
+                proxy.scrollTo(line, anchor: .center)
+                // A page that has just opened gets its lines a moment later.
+                try? await Task.sleep(for: .milliseconds(100))
+                proxy.scrollTo(line, anchor: .center)
+            }
+        }
+        .onChange(of: conference.lineStartsData, initial: true) { player.starts = conference.lines.compactMap(\.start) }
+        .onDisappear { player.stop() }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .top) {
@@ -309,8 +342,10 @@ private struct ConferenceDetail: View {
                             .frame(maxWidth: 280)
                         }
 
-                        ConferenceAudioPlayer(url: url)
-                            .id(url.absoluteString + "#\(echoCleaningStore[conference.id].audioVersion)")
+                        ConferenceAudioPlayer(player: player)
+                            .onChange(of: url.absoluteString + "#\(echoCleaningStore[conference.id].audioVersion)", initial: true) {
+                                player.load(url)
+                            }
 
                         HStack(spacing: 8) {
                             Button(action: cleanEcho) {
@@ -351,7 +386,10 @@ private struct ConferenceDetail: View {
                         TranscriptSummaryView(id: conference.id, transcript: SpeakerNames.readable(conference),
                                               summary: conference.summary, save: saveSummary)
                     }
-                    DiarizedTranscript(text: conference.transcript, names: SpeakerNames.decode(conference.speakerNames))
+                    let lines = conference.lines
+                    if lines.first?.start == nil, audioExists, controller.activities[conference.id] == nil { timesHint }
+                    MeetingTranscript(lines: lines, names: SpeakerNames.decode(conference.speakerNames), query: query,
+                                      playing: player.line, play: audioExists ? { player.play(from: $0) } : nil)
                 }
             }
             .padding(28)
@@ -400,6 +438,15 @@ private struct ConferenceDetail: View {
 
     private var audioExists: Bool {
         conference.audioURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+    }
+
+    /// Meetings transcribed by earlier versions don't know when each line was said.
+    private var timesHint: some View {
+        HStack(spacing: 4) {
+            Text("To play the recording from any line, transcribe this meeting again.").foregroundStyle(Theme.secondaryText)
+            Button("Transcribe again") { controller.transcribe(conference) }.buttonStyle(.whisp(.link))
+        }
+        .font(.callout)
     }
 
     /// Runs when the summary is ready, possibly long after this page is gone.
@@ -538,43 +585,49 @@ private struct ConferenceDetail: View {
     }
 }
 
-/// Renders a speaker-labelled transcript ("Я: …" / "Собеседник: …") with the speaker styled, and any
-/// non-labelled lines (e.g. a permission hint) as plain secondary text.
-private struct DiarizedTranscript: View {
-    let text: String
-    var names: [String: String] = [:]
+/// The transcript line by line: when it was said, who said it, what. A click on the time plays it.
+private struct MeetingTranscript: View {
+    let lines: [Conference.Line]
+    let names: [String: String]
+    let query: String
+    let playing: Int?
+    /// Nil when there is no recording to play.
+    let play: ((Double) -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                if let turn = Self.parse(line) {
-                    (Text((SpeakerNames.display(turn.speaker, names)) + "  ")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(speakerColor(turn.speaker))   // colour by original label (stable)
-                     + Text(turn.text)
-                        .font(.title3)
-                        .foregroundStyle(Theme.primaryText))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Text(line.hasPrefix("⚠️") ? L10n.key(line) : line)
-                        .font(.body)
-                        .foregroundStyle(Theme.secondaryText)
+        LazyVStack(alignment: .leading, spacing: 5) {   // hours of talk are thousands of lines
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if let start = line.start {
+                        Button(MeetingPlayer.time(start)) { play?(start) }
+                            .buttonStyle(.whisp(.link)).font(.callout.monospacedDigit())
+                            .disabled(play == nil).help("Play from here")
+                            .frame(width: lines.last?.start ?? 0 < 3600 ? 54 : 68, alignment: .leading)
+                    }
+                    Text(content(line))
+                        .font(.title3).foregroundStyle(Theme.primaryText)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .padding(.vertical, 2).padding(.trailing, 8).padding(.leading, line.start == nil ? 8 : 0)
+                .background(Theme.accent.opacity(index == playing ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, -8)   // the text stays in line with the rest of the page
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var lines: [String] { text.split(separator: "\n").map(String.init) }
-
-    private static func parse(_ line: String) -> (speaker: String, text: String)? {
-        SpeakerNames.speakerLine(line)
+    private func content(_ line: Conference.Line) -> AttributedString {
+        guard let speaker = line.speaker else {
+            return (line.text.hasPrefix("⚠️") ? L10n.key(line.text) : line.text).highlighting(query)
+        }
+        var name = (SpeakerNames.display(speaker, names) + "  ").highlighting(query)
+        name.font = .title3.weight(.semibold)
+        name.foregroundColor = color(speaker)   // by the original label, so a rename keeps it
+        return name + line.text.highlighting(query)
     }
 
-    private func speakerColor(_ speaker: String) -> Color {
+    private func color(_ speaker: String) -> Color {
         if speaker == "Я" { return Theme.accent }
         let palette = Theme.speakerColors
         // Numbered labels keep their former colours; other labels use a deterministic fallback.
@@ -585,19 +638,14 @@ private struct DiarizedTranscript: View {
     }
 }
 
-/// Minimal AVAudioPlayer-backed transport: play/pause + a scrub slider + time labels.
+/// Play/pause, a scrub slider and time labels.
 private struct ConferenceAudioPlayer: View {
-    let url: URL
-    @State private var player: AVAudioPlayer?
-    @State private var isPlaying = false
-    @State private var current: Double = 0
-    @State private var duration: Double = 1
+    let player: MeetingPlayer
     @State private var scrubbing = false
-    @State private var failed = false
     private let tick = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        if failed {
+        if player.failed {
             Label("The recording can't be opened. The file is missing or damaged.", systemImage: "exclamationmark.triangle.fill")
                 .font(.callout).foregroundStyle(Theme.danger)
         } else { transport }
@@ -605,73 +653,28 @@ private struct ConferenceAudioPlayer: View {
 
     private var transport: some View {
         HStack(spacing: 12) {
-            Button(action: toggle) {
-                Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+            Button(action: player.toggle) {
+                Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                     .font(.largeTitle).foregroundStyle(Theme.accent)
             }
             .buttonStyle(.hover(99, outset: 3))
-            .accessibilityLabel(Text(isPlaying ? "Pause" : "Play"))
+            .accessibilityLabel(Text(player.isPlaying ? "Pause" : "Play"))
 
-            Slider(value: $current, in: 0...max(duration, 0.1)) { editing in
+            Slider(value: Binding(get: { player.position }, set: { player.move(to: $0) }), in: 0...player.duration) { editing in
                 scrubbing = editing
-                if !editing { player?.currentTime = current }
+                if !editing { player.seek(to: player.position) }
             }
             .tint(Theme.accent)
 
-            Text("\(fmt(current)) / \(fmt(duration))")
+            Text("\(MeetingPlayer.time(player.position)) / \(MeetingPlayer.time(player.duration.rounded()))")
                 .font(.subheadline).foregroundStyle(Theme.secondaryText)
                 .monospacedDigit()
         }
-        .onAppear(perform: load)
-        .onDisappear { player?.stop() }
-        .onReceive(tick) { _ in
-            guard let p = player, isPlaying, !scrubbing else { return }
-            current = p.currentTime
-            if !p.isPlaying { isPlaying = false; current = 0 }
-        }
-    }
-
-    private func load() {
-        player = try? AVAudioPlayer(contentsOf: url)
-        failed = player == nil
-        player?.prepareToPlay()
-        duration = max(player?.duration ?? 1, 0.1)
-    }
-
-    private func toggle() {
-        guard let p = player else { return }
-        if p.isPlaying { p.pause(); isPlaying = false }
-        else { p.play(); isPlaying = true }
-    }
-
-    private func fmt(_ t: Double) -> String {
-        let s = Int(t.rounded()); return String(format: "%d:%02d", s / 60, s % 60)
+        .onReceive(tick) { _ in if !scrubbing { player.tick() } }
     }
 }
 
-/// Speaker-name helpers for diarized conferences: distinct labels in a transcript + the persisted
-/// label→name map (stored as JSON on `Conference.speakerNames`).
-enum SpeakerNames {
-    /// A "Speaker: text" line — any speaker label ("Я", "Собеседник 1", …), not a fixed set. The one
-    /// parser shared by the transcript view and the file export, so both label lines identically.
-    static func speakerLine(_ line: some StringProtocol) -> (speaker: String, text: String)? {
-        guard let range = line.range(of: ": "), range.lowerBound != line.startIndex else { return nil }
-        let speaker = String(line[line.startIndex..<range.lowerBound])
-        // Guard against false positives (a colon deep in a sentence): labels are short.
-        guard speaker.count <= 20, !speaker.contains(".") else { return nil }
-        return (speaker, String(line[range.upperBound...]))
-    }
-
-    /// Distinct "Speaker:" labels in order of first appearance ("Я", "Собеседник 1", …).
-    static func labels(in transcript: String) -> [String] {
-        var seen = Set<String>(), ordered: [String] = []
-        for line in transcript.split(separator: "\n") {
-            guard let label = speakerLine(line)?.speaker else { continue }
-            if seen.insert(label).inserted { ordered.append(label) }
-        }
-        return ordered
-    }
-
+extension SpeakerNames {
     /// Labels are stored as "Я" / "Собеседник 2" and shown in the interface language.
     static func display(_ label: String, _ names: [String: String] = [:]) -> String {
         if let name = names[label] { return name }
@@ -682,22 +685,11 @@ enum SpeakerNames {
     }
 
     /// The transcript as it reads on screen.
-    static func readable(_ conference: Conference) -> String {
+    static func readable(_ conference: Conference, lines: Int = .max) -> String {
         let names = decode(conference.speakerNames)
-        return conference.transcript.split(separator: "\n").map { line in
+        return conference.transcript.split(separator: "\n", maxSplits: lines).prefix(lines).map { line in
             speakerLine(line).map { "\(display($0.speaker, names)): \($0.text)" } ?? String(line)
         }.joined(separator: "\n")
-    }
-
-    static func decode(_ json: String) -> [String: String] {
-        guard let data = json.data(using: .utf8),
-              let map = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
-        return map
-    }
-
-    static func encode(_ map: [String: String]) -> String {
-        guard let data = try? JSONEncoder().encode(map) else { return "" }
-        return String(decoding: data, as: UTF8.self)
     }
 }
 

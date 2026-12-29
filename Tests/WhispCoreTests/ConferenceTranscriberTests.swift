@@ -106,6 +106,31 @@ import WhispASR
         #expect(result.text.contains("Собеседник: "))
     }
 
+    /// Without times from the engine a line begins where its sound does, not where the window does.
+    @Test func linesKnowWhenTheyBegin() async throws {
+        let (result, _) = try await run(meeting(), .speakers) { _ in
+            [.init(speakerId: "b", start: 9, end: 13), .init(speakerId: "a", start: 14, end: 19)]
+        }
+        #expect(result.starts.count == 3)
+        #expect(zip(result.starts, [0, 9, 14]).allSatisfy { abs($0 - $1) < 0.2 })
+    }
+
+    @Test func repliesAreInterleavedAsTheyWereSaid() {
+        func phrase(_ start: Double, _ end: Double, _ label: String?, _ text: String) -> ConferenceTranscriber.Phrase {
+            .init(start: start, end: end, label: label, text: text)
+        }
+        let talk = ConferenceTranscriber.dialogue([
+            phrase(0, 4, "Я", "Раз."), phrase(4.5, 7, "Я", "Два."), phrase(11, 13, "Я", "Три."),
+            phrase(5, 5.5, "Собеседник", "Угу."), phrase(13.5, 15, "Собеседник", "Да."), phrase(20, 21, "Собеседник", "И ещё."),
+        ])
+        #expect(talk.text == "Я: Раз. Два.\nСобеседник: Угу.\nЯ: Три.\nСобеседник: Да.\nСобеседник: И ещё.")
+        #expect(talk.starts == [0, 5, 11, 13.5, 20])
+        // A monologue is still cut into lines short enough to find a moment in.
+        let monologue = ConferenceTranscriber.dialogue((0..<10).map { phrase(Double($0) * 5, Double($0) * 5 + 4.8, nil, "\($0)") })
+        #expect(monologue.text == "0 1 2 3\n4 5 6 7\n8 9")
+        #expect(monologue.starts == [0, 20, 40])
+    }
+
     @Test func undecodableFragmentsAreCounted() async throws {
         let (result, _) = try await run(meeting(), .speakers, failing: ["middle"]) { _ in
             [.init(speakerId: "b", start: 9, end: 13), .init(speakerId: "a", start: 14, end: 19)]
@@ -143,6 +168,13 @@ import WhispASR
         #expect(meeting.title == "Zoom")
         #expect(meeting.durationMs == 5)
         #expect(meeting.status == .finished)
+        #expect(meeting.lines == [.init(speaker: "Я", text: "привет", start: nil)])
+        meeting.setTranscript("Я: привет", starts: [1.5])
+        try context.save()
+        #expect(meeting.lines.first?.start == 1.5)
+        // Times that don't fit the text are never shown.
+        meeting.setTranscript("Я: раз\nдва", starts: [1])
+        #expect(meeting.lines.map(\.start) == [nil, nil])
     }
 }
 
