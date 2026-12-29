@@ -9,6 +9,7 @@ struct HistoryView: View {
     static func engineName(_ raw: String) -> String {
         switch raw {
         case "nativeSpeech":       "Apple Speech"
+        case "tinyASR": "TinyASR"
         case "fluidAudioParakeet": "Parakeet v3"
         case "whisper":            "WhisperKit"
         case "whisperCpp":         "whisper.cpp"

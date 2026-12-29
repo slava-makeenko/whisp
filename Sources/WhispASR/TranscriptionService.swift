@@ -3,6 +3,7 @@ import WhispAudio
 
 public enum TranscriptionBackendID: String, Sendable, CaseIterable, Codable {
     case nativeSpeech
+    case tinyASR
     case fluidAudioParakeet
     case whisper
     case whisperCpp

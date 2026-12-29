@@ -276,6 +276,7 @@ struct SettingsView: View {
                 }
                 Picker(selection: $transcriptionEngine) {
                     Text("Auto (best available)").tag("auto")
+                    Text("TinyASR").tag(TranscriptionBackendID.tinyASR.rawValue)
                     Text("Parakeet").tag(TranscriptionBackendID.fluidAudioParakeet.rawValue)
                     Text("WhisperKit").tag(TranscriptionBackendID.whisper.rawValue)
                     Text("whisper.cpp").tag(TranscriptionBackendID.whisperCpp.rawValue)

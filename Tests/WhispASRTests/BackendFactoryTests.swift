@@ -4,13 +4,13 @@ import Foundation
 
 @Suite struct BackendFactoryTests {
 
-    /// In the default (no-native-flag) build the router assembles FluidAudio + WhisperKit,
-    /// both report `.ready`, and the priority order selects FluidAudio over whisper.
+    /// tinyasr leads for the languages it knows; Parakeet takes the others.
     /// Only `availability()` is exercised — no model downloads.
-    @Test func defaultRouterPrefersFluidAudio() async throws {
+    @Test(arguments: [("en_US", TranscriptionBackendID.tinyASR), ("ru_RU", .tinyASR), ("de_DE", .fluidAudioParakeet)])
+    func defaultRouterChoosesByLanguage(language: String, expected: TranscriptionBackendID) async throws {
         let router = TranscriptionBackends.makeRouter()
-        let chosen = try await router.select(for: TranscriptionOptions(languages: [Locale(identifier: "en_US")]))
-        #expect(chosen.id == .fluidAudioParakeet)
+        let chosen = try await router.select(for: TranscriptionOptions(languages: [Locale(identifier: language)]))
+        #expect(chosen.id == expected)
     }
 
     /// A user override is honoured when that backend is ready.

@@ -76,14 +76,17 @@ let package = Package(
         ),
         .target(name: "WhispAudio", dependencies: ["WhispPlatform", "WhispAEC3"]),
         .target(name: "WhispInput", dependencies: ["WhispPlatform"]),
+        // Telegram's tinyasr, built from its Rust source by Vendor/TinyASR/build.sh.
+        .binaryTarget(name: "CTinyASR", path: "Vendor/TinyASR/CTinyASR.xcframework"),
         .target(
             name: "WhispASR",
             dependencies: [
-                "WhispAudio", "WhispPlatform",
+                "WhispAudio", "WhispPlatform", "CTinyASR",
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "WhisperKit", package: "WhisperKit"),
                 .product(name: "SwiftWhisper", package: "SwiftWhisper"),
-            ]),
+            ],
+            resources: [.copy("Resources/tinyasr")]),
         .target(
             name: "WhispCore",
             dependencies: ["WhispAudio", "WhispASR", "WhispInput", "WhispPlatform", "WhispLLM"]

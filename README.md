@@ -48,8 +48,9 @@ native Swift and about **15 MB**.
   click the time next to it to hear it.
 - **Meeting notes** — every meeting is also saved as a Markdown file, in a folder you choose.
 - **Files** — drop audio or video to get a transcript, plain or by speaker with timecodes.
-- **Three on-device engines** — FluidAudio Parakeet (default, multilingual), WhisperKit,
-  and whisper.cpp.
+- **Four on-device engines** — [TinyASR](https://github.com/dkaraush/tinyasr) by Telegram
+  (default for Russian, English and Ukrainian; built in, nothing to download), FluidAudio Parakeet
+  (its backup and the default for other languages), WhisperKit, and whisper.cpp.
 - **Flexible hotkey** — *Toggle*, *Push-to-Talk*, or *Hybrid* (double-tap to toggle, hold
   to talk). Use a single modifier (🌐 fn / ⌃ / ⌥ / ⌘) or any key combo.
 - **Notch indicator** — a Dynamic-Island-style pill under the menu bar while you record.
@@ -91,3 +92,7 @@ text into other apps).
 ## License
 
 Personal project — all rights reserved.
+
+Includes [tinyasr](https://github.com/dkaraush/tinyasr) and its models (Apache License 2.0; trained on
+[YODAS v3](https://huggingface.co/datasets/espnet/yodas3), CC BY 3.0) and
+[Silero VAD](https://github.com/snakers4/silero-vad) (MIT).

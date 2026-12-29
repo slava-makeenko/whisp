@@ -20,7 +20,7 @@ public actor TranscriptionRouter {
     private let policy: SelectionPolicy
 
     /// Default quality order; `preferNativeOnMacOS26 == false` demotes native to last.
-    private static let priority: [TranscriptionBackendID] = [.nativeSpeech, .fluidAudioParakeet, .whisper, .whisperCpp]
+    private static let priority: [TranscriptionBackendID] = [.nativeSpeech, .tinyASR, .fluidAudioParakeet, .whisper, .whisperCpp]
 
     public init(backends: [any TranscriptionService], policy: SelectionPolicy = .init()) {
         self.backends = backends

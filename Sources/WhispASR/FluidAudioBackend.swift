@@ -11,6 +11,10 @@ import WhispAudio
 public actor FluidAudioBackend: TranscriptionService {
     public nonisolated let id = TranscriptionBackendID.fluidAudioParakeet
 
+    static var isDownloaded: Bool {
+        AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v3), version: .v3)
+    }
+
     private var manager: AsrManager?
 
     public init() {}
