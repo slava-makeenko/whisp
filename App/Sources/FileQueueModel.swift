@@ -14,6 +14,8 @@ final class FileQueueModel {
     private(set) var jobs: [TranscriptionJob] = []
     /// job.id → the saved `FileTranscription.id`, so a finished row links to its record in Files.
     private(set) var savedRecordIDs: [UUID: UUID] = [:]
+    /// Finished jobs whose transcript couldn't be written to disk; it exists only in memory.
+    private(set) var unsavedIDs = Set<UUID>()
     /// The record the Files section should show next; set before that section exists.
     var requestedRecordID: UUID?
     @ObservationIgnored var modelContainer: ModelContainer?
@@ -126,35 +128,55 @@ final class FileQueueModel {
 
     // MARK: - Saving
 
-    /// Copies the source file off-main, then saves the FileTranscription on the main context and
-    /// remembers its id so the finished card row can link to it.
+    /// Tries again to write a transcript that didn't fit on the disk.
+    func saveAgain(_ job: TranscriptionJob) {
+        if case .done(let text) = job.state { persist(job, text: text) }
+    }
+
+    /// Saves the transcript at once, then copies the source file off-main: a big video takes a while,
+    /// and quitting meanwhile must not cost the finished text.
     private func persist(_ job: TranscriptionJob, text: String) {
         guard let container = modelContainer else { return }
+        let name = job.name
+        let record = FileTranscription(title: (name as NSString).deletingPathExtension, transcript: text,
+                                       originalName: name, storedFileName: "")
+        if job.mode == .speakers {
+            do { try record.replaceTurns(job.turns) }
+            catch { Log.asr.error("speaker turns rejected, keeping plain text: \(String(describing: error), privacy: .public)") }
+        }
+        container.mainContext.insert(record)
+        do {
+            try container.mainContext.save()
+        } catch {
+            Log.asr.error("saving a file transcript failed: \(String(describing: error), privacy: .public)")
+            container.mainContext.delete(record)
+            unsavedIDs.insert(job.id)
+            return
+        }
+        unsavedIDs.remove(job.id)
+        savedRecordIDs[job.id] = record.id
+        let id = record.id
         Task {
-            let original = job.url, name = job.name
+            let original = job.url
             let stored = await Task.detached { () -> String? in
                 guard let dir = try? AppConstants.fileTranscriptionsDirectory() else { return nil }
                 let dest = dir.appendingPathComponent("\(UUID().uuidString)-\(name)")
                 return (try? FileManager.default.copyItem(at: original, to: dest)) == nil ? nil : dest.lastPathComponent
             }.value
 
-            let record = FileTranscription(title: (name as NSString).deletingPathExtension, transcript: text,
-                                           originalName: name, storedFileName: stored ?? "")
-            if job.mode == .speakers {
-                do { try record.replaceTurns(job.turns) }
-                catch { Log.asr.error("speaker turns rejected, keeping plain text: \(String(describing: error), privacy: .public)") }
+            guard let stored else {
+                Feedback.shared.toast(L10n.text("The transcript is saved, but \(name) couldn't be copied into whisp."), .warning)
+                return
             }
-            container.mainContext.insert(record)
-            do {
-                try container.mainContext.save()
-                savedRecordIDs[job.id] = record.id
-                if stored == nil {
-                    Feedback.shared.toast(L10n.text("The transcript is saved, but \(name) couldn't be copied into whisp."), .warning)
+            let saved = try? container.mainContext.fetch(FetchDescriptor<FileTranscription>(predicate: #Predicate { $0.id == id })).first
+            guard let saved else {   // deleted meanwhile
+                if let dir = try? AppConstants.fileTranscriptionsDirectory() {
+                    try? FileManager.default.removeItem(at: dir.appendingPathComponent(stored))
                 }
-            } catch {
-                container.mainContext.delete(record)
-                Feedback.shared.toast(L10n.text("Couldn't save the transcript of \(name). Check free disk space."), .warning)
+                return
             }
+            saved.storedFileName = stored
+            container.mainContext.saveOrWarn()
         }
     }
 }

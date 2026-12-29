@@ -55,6 +55,72 @@ import Testing
         FileManager.default.temporaryDirectory.appendingPathComponent("whisp-\(UUID().uuidString)-\(name)")
     }
 
+    /// Left 300 Hz, right 700 Hz.
+    private func record(_ writer: ConferenceRecordingWriter, seconds: Int, rate: Double = 48_000) {
+        let block = Int(rate)
+        for second in 0..<seconds {
+            let channels = [300.0, 700.0].map { hz in
+                (0..<block).map { Float(sin(2 * .pi * hz * Double(second * block + $0) / rate)) * 0.3 }
+            }
+            writer.append(channels, frames: block)
+        }
+    }
+
+    private func pitches(of url: URL) throws -> [Int] {
+        let file = try AVAudioFile(forReading: url)
+        let rate = file.processingFormat.sampleRate
+        file.framePosition = file.length / 2
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(rate)))
+        try file.read(into: buffer, frameCount: AVAudioFrameCount(rate))
+        return (0..<2).map { channel in
+            let samples = UnsafeBufferPointer(start: buffer.floatChannelData![channel], count: Int(buffer.frameLength))
+            let crossings = zip(samples, samples.dropFirst()).count { ($0 < 0) != ($1 < 0) }
+            return Int((Double(crossings) / 2 / (Double(samples.count) / rate) / 10).rounded()) * 10
+        }
+    }
+
+    /// The app dying mid-meeting: the file is never closed, yet everything written so far must open.
+    @Test func recordingSurvivesACrash() async throws {
+        let live = temporaryFile("crash.aac"), afterCrash = temporaryFile("copy.aac")
+        let writer = try ConferenceRecordingWriter(url: live, sampleRate: 48_000, channels: 2)
+        record(writer, seconds: 20)
+        #expect(!writer.didFail)   // also waits until everything queued is written
+        try FileManager.default.copyItem(at: live, to: afterCrash)   // no finish()
+        let recovered = try await LiveRecording.package(afterCrash)
+        defer { for url in [live, afterCrash, recovered] { try? FileManager.default.removeItem(at: url) } }
+        #expect(recovered.pathExtension == "m4a")
+        #expect(try #require(LiveRecording.duration(of: recovered)) > 19)
+        #expect(try pitches(of: recovered) == [300, 700])
+        #expect(FileManager.default.fileExists(atPath: afterCrash.path))   // the caller deletes it
+    }
+
+    /// Headsets, USB microphones and interfaces all have their own rate.
+    @Test(arguments: [16_000.0, 24_000, 44_100, 48_000, 96_000]) func everySampleRateCanBeRecorded(rate: Double) async throws {
+        let live = temporaryFile("rate-\(Int(rate)).aac")
+        let writer = try ConferenceRecordingWriter(url: live, sampleRate: rate, channels: 2)
+        record(writer, seconds: 4, rate: rate)
+        writer.finish()
+        let packaged = try await LiveRecording.package(live)
+        defer { for url in [live, packaged] { try? FileManager.default.removeItem(at: url) } }
+        #expect(abs(try #require(LiveRecording.duration(of: packaged)) - 4) < 0.3)
+        #expect(try pitches(of: packaged) == [300, 700])
+    }
+
+    @Test func onlyRecordingsWithoutAMeetingAreAbandoned() throws {
+        let directory = temporaryFile("folder")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for name in ["lost.aac", "saved.aac", "old.m4a"] {
+            let writer = try ConferenceRecordingWriter(url: directory.appendingPathComponent(name), sampleRate: 48_000, channels: 2)
+            record(writer, seconds: 3)
+            writer.finish()
+        }
+        try Data().write(to: directory.appendingPathComponent("empty.aac"))
+        let found = LiveRecording.abandoned(in: directory, known: ["saved.aac"])
+        #expect(found.map(\.url.lastPathComponent) == ["lost.aac"])
+        #expect(abs(try #require(found.first).duration - 3) < 0.3)
+    }
+
     /// Swapping a 48 kHz mic for a 24 kHz headset mid-meeting must not change speed or pitch.
     @Test func recordingKeepsItsSpeedWhenTheSampleRateChanges() throws {
         let url = temporaryFile("rate.m4a")

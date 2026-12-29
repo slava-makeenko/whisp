@@ -34,7 +34,7 @@ struct RuntimeSettings: Equatable {
                 file: Key(keyCode: int("filePickerHotkeyKeyCode", 31),   // O
                           modifiers: int("filePickerHotkeyModifiers", HotkeyModifiers([.command, .option]).rawValue)),
                 mode: defaults.string(forKey: "hotkeyMode").flatMap(HotkeyMode.init(rawValue:)) ?? .toggle),
-            languages: defaults.string(forKey: "dictationLanguages") ?? "en-US",
+            languages: defaults.string(forKey: "dictationLanguages") ?? DictationLanguage.systemDefault,
             engine: defaults.string(forKey: "transcriptionEngine") ?? "auto",
             trimSilence: bool("trimSilence", true),
             autoStop: bool("autoStopOnSilence", false),
@@ -61,6 +61,8 @@ final class AppRuntime {
 
     /// The visible section of the main window. Lives here so ⌘, and shortcuts can choose it first.
     var section: RootView.Section? = .dashboard
+    /// The Settings tab to show next; cleared once shown.
+    var requestedSettings: SettingsView.SettingsCategory?
     /// Why a shortcut doesn't work, as an English key for the UI to translate.
     private(set) var shortcutProblems: [Shortcut: String] = [:]
     private(set) var accessibilityGranted = AXIsProcessTrusted()
@@ -195,6 +197,12 @@ final class AppRuntime {
 
     // MARK: - Window
 
+    /// Opens Settings on a given tab.
+    func showSettings(_ category: SettingsView.SettingsCategory) {
+        requestedSettings = category
+        show(.settings)
+    }
+
     func show(_ section: RootView.Section) {
         self.section = section
         NSApp.activate(ignoringOtherApps: true)
@@ -213,7 +221,7 @@ final class AppRuntime {
     /// Saves a running recording and asks about files, whose progress would be lost. Unfinished
     /// meetings need no question: they continue at the next launch.
     func shouldTerminate(systemIsShuttingDown: Bool) -> Bool {
-        let unfinished = files.jobs.filter { !$0.isFinished }.count
+        let unfinished = files.jobs.filter { !$0.isFinished || files.unsavedIDs.contains($0.id) }.count
         if unfinished > 0, !systemIsShuttingDown {
             let alert = NSAlert()
             alert.messageText = L10n.text("Files are still being transcribed")

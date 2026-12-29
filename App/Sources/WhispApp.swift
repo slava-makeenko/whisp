@@ -266,7 +266,6 @@ private struct MenuBarContent: View {
     @Environment(DictationController.self) private var controller
     @Environment(ConferenceController.self) private var conference
     @Environment(\.openWindow) private var openWindow
-    @AppStorage("dictationLanguages") private var dictationLanguages = "en-US"
     @AppStorage("enhancementStyle") private var enhancementStyle = "auto"
 
     var body: some View {
@@ -279,11 +278,7 @@ private struct MenuBarContent: View {
         }
         .disabled(controller.state.isProcessing)
         Menu("Language") {
-            ForEach(DictationLanguage.all) { language in
-                Toggle(language.name, isOn: Binding(
-                    get: { DictationLanguage.selectedIDs(dictationLanguages).contains(language.id) },
-                    set: { _ in dictationLanguages = DictationLanguage.toggle(language.id, in: dictationLanguages) }))
-            }
+            DictationLanguageOptions()
         }
         Menu("Mode") {
             ForEach(EnhancementStyle.allCases) { style in

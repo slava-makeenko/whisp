@@ -20,7 +20,7 @@ struct SettingsView: View {
     @State private var newReplacement = ""
     @SceneStorage("settingsCategory") private var category: SettingsCategory = .general
 
-    @AppStorage("dictationLanguages") private var dictationLanguages = "en-US"
+    @AppStorage("dictationLanguages") private var dictationLanguages = DictationLanguage.systemDefault
     @AppStorage("enhancementStyle") private var enhancementStyle = "auto"
     @AppStorage("commandModeEnabled") private var commandModeEnabled = false
     @AppStorage("appLanguage") private var appLanguage = "system"
@@ -95,6 +95,11 @@ struct SettingsView: View {
             apiKey = ((try? keychain.get(enhancementProvider.secretKey)) ?? nil) ?? ""
             licenseKey = ((try? keychain.get(.licenseKey)) ?? nil) ?? ""
             if enhancementModel.isEmpty { enhancementModel = enhancementProvider.defaultModel }
+        }
+        .onChange(of: runtime.requestedSettings, initial: true) { _, requested in
+            guard let requested else { return }
+            category = requested
+            runtime.requestedSettings = nil
         }
     }
 
@@ -359,11 +364,7 @@ struct SettingsView: View {
 
     private var languagesMenu: some View {
         Menu {
-            ForEach(DictationLanguage.all) { language in
-                Toggle(language.name, isOn: Binding(
-                    get: { DictationLanguage.selectedIDs(dictationLanguages).contains(language.id) },
-                    set: { _ in dictationLanguages = DictationLanguage.toggle(language.id, in: dictationLanguages) }))
-            }
+            DictationLanguageOptions()
         } label: {
             HStack(spacing: 8) {
                 Text(DictationLanguage.summary(dictationLanguages))

@@ -16,7 +16,7 @@ struct DashboardView: View {
     @AppStorage("hotkeyKeyCode") private var hotkeyKeyCode = 49
     @AppStorage("hotkeyModifiers") private var hotkeyModifiers = HotkeyModifiers.option.rawValue
     @AppStorage("hotkeyMode") private var hotkeyMode = HotkeyMode.toggle
-    @AppStorage("dictationLanguages") private var dictationLanguages = "en-US"
+    @AppStorage("dictationLanguages") private var dictationLanguages = DictationLanguage.systemDefault
     @AppStorage("enhancementStyle") private var enhancementStyle = "auto"
     @AppStorage("enhancementProvider") private var enhancementProviderID = "openai"
     @AppStorage("forceLocalEnhancement") private var forceLocalEnhancement = false
@@ -187,7 +187,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 engineChip
-                Button { runtime.section = .settings } label: {
+                Button { runtime.showSettings(.ai) } label: {
                     chip {
                         if effectiveCloud, currentStyle != .raw, EnhancementHealth.shared.failure != nil {
                             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
@@ -203,7 +203,12 @@ struct DashboardView: View {
                 }
                 .buttonStyle(.hover(99))
                 .help("Enhancement settings")
-                chip { Text(DictationLanguage.summary(dictationLanguages)) }
+                Menu { DictationLanguageOptions() } label: {
+                    chip { Text(DictationLanguage.summary(dictationLanguages)) }
+                }
+                .menuStyle(.button).menuIndicator(.hidden)
+                .buttonStyle(.hover(99))
+                .help("Dictation languages")
             }
             if effectiveCloud, currentStyle != .raw, let failure = EnhancementHealth.shared.failure {
                 Text("\(failure). Dictations are cleaned up on this Mac meanwhile.")

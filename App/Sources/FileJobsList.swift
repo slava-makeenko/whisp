@@ -14,14 +14,17 @@ struct FileJobsList: View {
 
     private func row(_ job: TranscriptionJob) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            icon(job).frame(width: 18, height: 20)
+            Group {
+                if unsaved(job) { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger) } else { icon(job) }
+            }
+            .frame(width: 18, height: 20)
             VStack(alignment: .leading, spacing: 4) {
                 Text(job.name)
                     .font(.callout.weight(.semibold)).foregroundStyle(Theme.primaryText)
                     .lineLimit(1).truncationMode(.middle)
-                Text(Self.status(job))
+                Text(unsaved(job) ? L10n.text("Couldn't save the transcript. Free up disk space and try again.") : Self.status(job))
                     .font(.callout.monospacedDigit())
-                    .foregroundStyle(isFailed(job) ? Theme.danger : Theme.secondaryText)
+                    .foregroundStyle(isFailed(job) || unsaved(job) ? Theme.danger : Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 if case .running(let progress) = job.state {
                     ProgressView(value: job.stage == .transcribing ? min(1, max(0, progress)) : nil)
@@ -34,6 +37,12 @@ struct FileJobsList: View {
                 Button("Open") { queue.requestedRecordID = id; runtime.show(.files) }
                     .buttonStyle(.whisp(.link)).help("Open transcription")
             }
+            if unsaved(job) {
+                Button("Save again") { queue.saveAgain(job) }.buttonStyle(.whisp(.link))
+                if case .done(let text) = job.state {
+                    Button("Copy") { Feedback.shared.copy(text, confirmation: L10n.text("Transcript copied")) }.buttonStyle(.whisp(.link))
+                }
+            }
             if isFailed(job) { Button("Retry") { queue.retry(job.id) }.buttonStyle(.whisp(.link)) }
             Button(LocalizedStringKey(job.isFinished ? "Dismiss" : "Cancel"), systemImage: "xmark") { queue.remove(job.id) }
                 .labelStyle(.iconOnly).buttonStyle(.whisp(.quiet))
@@ -45,6 +54,7 @@ struct FileJobsList: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.hairline, lineWidth: 1))
     }
 
+    private func unsaved(_ job: TranscriptionJob) -> Bool { queue.unsavedIDs.contains(job.id) }
     private func isFailed(_ job: TranscriptionJob) -> Bool { if case .failed = job.state { true } else { false } }
 
     @ViewBuilder private func icon(_ job: TranscriptionJob) -> some View {

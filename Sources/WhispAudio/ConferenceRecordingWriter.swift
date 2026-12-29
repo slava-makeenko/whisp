@@ -1,7 +1,7 @@
 import Foundation
 import AVFoundation
 
-/// Serial-queue-backed AAC (`.m4a`) writer for Conference Mode. The capture IO block hands it mixed
+/// Serial-queue-backed AAC writer for Conference Mode. The capture IO block hands it mixed
 /// float frames; the encode happens off the audio callback on a private serial queue so the IO cycle
 /// never blocks on file I/O.
 ///
@@ -11,15 +11,17 @@ public final class ConferenceRecordingWriter: @unchecked Sendable {
     private let file: AVAudioFile
     public let url: URL
     private let format: AVAudioFormat
+    private let inputRate: Double
     private var failed = false
     private var closed = false
     private var converter: AVAudioConverter?
 
-    /// Creates an AAC `.m4a` at `url`, encoding `channels`-channel float audio at `sampleRate`.
+    /// Creates an AAC file at `url` (the extension picks the container, see `LiveRecording`), encoding
+    /// `channels`-channel float audio at `sampleRate`.
     public init(url: URL, sampleRate: Double, channels: AVAudioChannelCount) throws {
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: sampleRate,
+            AVSampleRateKey: min(sampleRate, 48_000),   // plenty for speech; faster AAC can't be repackaged
             AVNumberOfChannelsKey: Int(channels),
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
         ]
@@ -29,6 +31,7 @@ public final class ConferenceRecordingWriter: @unchecked Sendable {
                                     commonFormat: .pcmFormatFloat32, interleaved: false)
         self.format = file.processingFormat
         self.url = url
+        self.inputRate = sampleRate
     }
 
     /// Appends `frames` frames. `channelData[c]` holds `frames` floats for channel `c`; a mono mix
@@ -37,7 +40,7 @@ public final class ConferenceRecordingWriter: @unchecked Sendable {
     public func append(_ channelData: [[Float]], frames: Int, sampleRate: Double? = nil) {
         guard frames > 0, !channelData.isEmpty else { return }
         queue.async { [self] in
-            let rate = sampleRate ?? format.sampleRate
+            let rate = sampleRate ?? inputRate
             guard !failed, !closed,
                   let source = rate == format.sampleRate
                     ? format : AVAudioFormat(standardFormatWithSampleRate: rate, channels: format.channelCount),

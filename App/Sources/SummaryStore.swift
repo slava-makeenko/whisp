@@ -10,6 +10,7 @@ final class SummaryStore {
         var task: Task<Void, Never>?
         var progress = ""
         var error: String?
+        var needsKey = false
     }
 
     private var entries: [UUID: Entry] = [:]
@@ -21,6 +22,7 @@ final class SummaryStore {
         guard entries[id]?.task == nil else { return }
         entries[id] = Entry(task: Task { [weak self] in
             var failure: String?
+            var needsKey = false
             do {
                 let summary = try await TranscriptSummarizer.summarize(transcript) { self?.entries[id]?.progress = $0 }
                 try Task.checkCancellation()
@@ -28,12 +30,13 @@ final class SummaryStore {
             } catch is CancellationError {
                 return
             } catch SummarizerError.noKey {
+                needsKey = true
                 failure = L10n.text("Connect a cloud key in Settings → AI to generate summaries.")
             } catch {
                 let provider = TranscriptSummarizer.provider.displayName
                 failure = L10n.text("\(TextPipeline.reason(error, provider: provider)). Check Settings → AI or try again later.")
             }
-            if !Task.isCancelled { self?.entries[id] = Entry(error: failure) }
+            if !Task.isCancelled { self?.entries[id] = Entry(error: failure, needsKey: needsKey) }
         })
     }
 

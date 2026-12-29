@@ -85,6 +85,7 @@ struct TranscriptSummaryView: View {
     let summary: String
     let save: @MainActor (String) throws -> Void
     @Environment(SummaryStore.self) private var store
+    @Environment(AppRuntime.self) private var runtime
 
     var body: some View {
         let work = store[id]
@@ -113,9 +114,14 @@ struct TranscriptSummaryView: View {
             .font(.callout)
 
             if let error = work.error {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).foregroundStyle(Theme.danger)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout).foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if work.needsKey {
+                        Button("Add a key") { runtime.showSettings(.ai) }.buttonStyle(.whisp())
+                    }
+                }
             }
             if !summary.isEmpty {
                 // Inline-only markdown keeps the model's line breaks and bullets.

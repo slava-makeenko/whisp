@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// A dictation language offered in the menu / settings (BCP-47 id + native display name).
 struct DictationLanguage: Identifiable, Hashable {
@@ -18,6 +18,17 @@ struct DictationLanguage: Identifiable, Hashable {
         .init(id: "ja-JP", name: "日本語"),
         .init(id: "zh-CN", name: "中文"),
     ]
+
+    /// Until the user chooses: the languages this Mac is set to, in the user's order.
+    static let systemDefault: String = {
+        var ids: [String] = []
+        for tag in Locale.preferredLanguages {
+            guard let code = Locale(identifier: tag).language.languageCode?.identifier,
+                  let match = all.first(where: { $0.id.hasPrefix(code + "-") }), !ids.contains(match.id) else { continue }
+            ids.append(match.id)
+        }
+        return ids.isEmpty ? "en-US" : ids.joined(separator: ",")
+    }()
 
     // Multi-select is stored as a comma-separated list of ids in AppStorage.
     static func selectedIDs(_ raw: String) -> [String] {
@@ -40,5 +51,18 @@ struct DictationLanguage: Identifiable, Hashable {
         let names = selectedIDs(raw).compactMap { id in all.first { $0.id == id }?.name }
         guard let first = names.first else { return "Auto" }
         return names.count > 1 ? "\(first) +" : first
+    }
+}
+
+/// The checkable language list, shared by Settings, Home and the menu bar.
+struct DictationLanguageOptions: View {
+    @AppStorage("dictationLanguages") private var dictationLanguages = DictationLanguage.systemDefault
+
+    var body: some View {
+        ForEach(DictationLanguage.all) { language in
+            Toggle(language.name, isOn: Binding(
+                get: { DictationLanguage.selectedIDs(dictationLanguages).contains(language.id) },
+                set: { _ in dictationLanguages = DictationLanguage.toggle(language.id, in: dictationLanguages) }))
+        }
     }
 }

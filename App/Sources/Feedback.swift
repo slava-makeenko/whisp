@@ -14,17 +14,19 @@ final class Feedback {
         let id = UUID()
         let text: String
         let kind: Kind
+        var undo: (() -> Void)?
+        static func == (a: Message, b: Message) -> Bool { a.id == b.id }
     }
 
     private(set) var toast: Message?
     private(set) var announcement: Message?
 
-    func toast(_ text: String, _ kind: Kind = .success) {
-        let message = Message(text: text, kind: kind)
+    func toast(_ text: String, _ kind: Kind = .success, undo: (() -> Void)? = nil) {
+        let message = Message(text: text, kind: kind, undo: undo)
         toast = message
         AccessibilityNotification.Announcement(text).post()
         Task {
-            try? await Task.sleep(for: .seconds(kind == .success ? 2 : 6))
+            try? await Task.sleep(for: .seconds(kind == .success && undo == nil ? 2 : 6))
             if toast == message { toast = nil }
         }
     }
@@ -63,17 +65,22 @@ private struct ToastOverlay: ViewModifier {
         content.overlay(alignment: .bottom) {
             ZStack {
                 if let toast = feedback.toast {
-                    Button { feedback.dismissToast() } label: {
-                        Label(toast.text, systemImage: toast.kind == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(Theme.primaryText, toast.kind == .success ? Theme.accent : Theme.danger)
-                            .multilineTextAlignment(.leading)
-                            .padding(.horizontal, 16).padding(.vertical, 10)
-                            .background(Theme.cardBG, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.hairlineStrong))
-                            .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
+                    HStack(spacing: 12) {
+                        Button { feedback.dismissToast() } label: {
+                            Label(toast.text, systemImage: toast.kind == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(Theme.primaryText, toast.kind == .success ? Theme.accent : Theme.danger)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .buttonStyle(.plain)
+                        if let undo = toast.undo {
+                            Button("Undo") { feedback.dismissToast(); undo() }.buttonStyle(.whisp(.link)).font(.callout)
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Theme.cardBG, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.hairlineStrong))
+                    .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
                     .frame(maxWidth: 460)
                     .id(toast.id)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
@@ -94,5 +101,12 @@ extension ModelContext {
     @MainActor func saveOrWarn() {
         do { try save() }
         catch { Feedback.shared.toast(L10n.text("Couldn't save the change. Check free disk space."), .warning) }
+    }
+}
+
+extension [String] {
+    /// Whether any of the texts contains what was typed into a search field.
+    func match(_ search: String) -> Bool {
+        contains { $0.range(of: search, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil }
     }
 }

@@ -5,12 +5,12 @@
 <h1 align="center">whisp</h1>
 
 <p align="center">
-  <b>Fast, private, on-device dictation for macOS.</b><br>
+  <b>Private, on-device dictation, meeting notes and file transcription for macOS.</b><br>
   Hold a key, speak, and your words appear in whatever app you're using.
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-macOS%2014%2B-lightgray?style=flat-square&logo=apple&logoColor=white&labelColor=555555" alt="macOS 14+">
+  <img src="https://img.shields.io/badge/platform-macOS%2026%2B-lightgray?style=flat-square&logo=apple&logoColor=white&labelColor=555555" alt="macOS 26+">
   &nbsp;
   <img src="https://img.shields.io/github/v/release/slava-makeenko/whisp?style=flat-square&label=release&color=007AFF" alt="Release">
   &nbsp;
@@ -42,6 +42,9 @@ native Swift and about **15 MB**.
 
 ## Features
 
+- **Meetings without a bot** — record your microphone and the call's sound from any app, get a
+  transcript split by speaker, and keep the audio. A recording survives even a crash.
+- **Files** — drop audio or video to get a transcript, plain or by speaker with timecodes.
 - **Three on-device engines** — FluidAudio Parakeet (default, multilingual), WhisperKit,
   and whisper.cpp.
 - **Flexible hotkey** — *Toggle*, *Push-to-Talk*, or *Hybrid* (double-tap to toggle, hold
@@ -53,8 +56,8 @@ native Swift and about **15 MB**.
 - **Command Mode** — select text, dictate an instruction ("make it shorter", "translate
   to English"), and whisp rewrites it in place.
 - **Multilingual** — recognize several languages at once (e.g. English + Русский).
-- **Make it yours** — accent color, font (System / Rounded / Serif / Mono), and interface
-  language (System / English / Русский).
+- **Make it yours** — four color themes, light and dark, and interface language
+  (System / English / Русский).
 - **Stays out of the way** — lives in the menu bar and keeps running with the window closed.
 
 ## How it works
@@ -65,7 +68,7 @@ native Swift and about **15 MB**.
 
 ## Build it yourself
 
-Requires macOS 14.4+, Xcode 26.x, and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+Requires macOS 26+, Xcode 26.x, and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 (`brew install xcodegen`).
 
 ```sh

@@ -51,8 +51,7 @@ struct ConferencesView: View {
 
     private var filtered: [Conference] {
         searchText.isEmpty ? conferences : conferences.filter {
-            $0.title.range(of: searchText, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil
-                || $0.transcript.range(of: searchText, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil
+            [$0.title, $0.transcript, $0.summary, SpeakerNames.decode($0.speakerNames).values.joined(separator: "\n")].match(searchText)
         }
     }
 

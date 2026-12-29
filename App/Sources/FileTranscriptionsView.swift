@@ -76,9 +76,8 @@ struct FileTranscriptionsView: View {
 
     private var filtered: [FileTranscription] {
         searchText.isEmpty ? files : files.filter {
-            $0.title.range(of: searchText, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil
-                || $0.transcript.range(of: searchText, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil
-                || $0.originalName.range(of: searchText, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil
+            [$0.title, $0.transcript, $0.originalName, $0.summary, ((try? $0.speakerNames()) ?? [:]).values.joined(separator: "\n")]
+                .match(searchText)
         }
     }
 

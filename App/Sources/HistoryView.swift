@@ -32,8 +32,7 @@ struct HistoryView: View {
 
     var body: some View {
         let filtered = searchText.isEmpty ? items : items.filter {
-            $0.text.range(of: searchText, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil
-                || sourceAppName(for: $0).range(of: searchText, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil
+            [$0.text, sourceAppName(for: $0)].match(searchText)
         }
         let sections = Dictionary(grouping: filtered) { Calendar.current.startOfDay(for: $0.createdAt) }
             .map { (day: $0.key, items: $0.value) }
@@ -170,8 +169,16 @@ struct HistoryView: View {
 
     private func delete(_ item: Transcription) {
         if selection == item.id { selection = nil; inspectorPresented = false }
+        let copy = Transcription(text: item.text, createdAt: item.createdAt, durationMs: item.durationMs,
+                                 backend: item.backend, appBundleID: item.appBundleID)
+        copy.id = item.id
         modelContext.delete(item)
         modelContext.saveOrWarn()
+        Feedback.shared.toast(L10n.text("Dictation deleted"), undo: {
+            modelContext.insert(copy)
+            modelContext.saveOrWarn()
+            selection = copy.id
+        })
     }
 
     private func exportCSV(_ filtered: [Transcription]) {

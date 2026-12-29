@@ -85,7 +85,7 @@ final class ConferenceController {
         let id = UUID()
         do {
             let directory = try AppConstants.conferenceRecordingsDirectory()
-            try capturer.start(writingTo: directory.appendingPathComponent("\(id.uuidString).m4a"))
+            try capturer.start(writingTo: directory.appendingPathComponent("\(id.uuidString).\(LiveRecording.fileExtension)"))
         } catch {
             Log.asr.error("meeting recording failed to start: \(String(describing: error), privacy: .public)")
             let reason: String = if case ConferenceCaptureError.tapCreationFailed = error {
@@ -160,7 +160,7 @@ final class ConferenceController {
         let appName = (sourceApp?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : sourceApp?.localizedName)
             ?? L10n.text("Meeting")
         let date = started.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.locale))
-        let meeting = Conference(title: "\(appName) · \(date)", audioFileName: "\(recordingID.uuidString).m4a",
+        let meeting = Conference(title: "\(appName) · \(date)", audioFileName: "\(recordingID.uuidString).\(LiveRecording.fileExtension)",
                                  createdAt: started, durationMs: Int(Date.now.timeIntervalSince(started) * 1000),
                                  sourceAppBundleID: sourceApp?.bundleIdentifier)
         let nothingCaptured = capturer.maxMicLevel <= Self.silenceThreshold && capturer.maxSystemLevel <= Self.silenceThreshold
@@ -171,14 +171,39 @@ final class ConferenceController {
         meeting.statusDetail = notes.joined(separator: "\n")
         container.mainContext.insert(meeting)
         save()
-        if nothingCaptured { Feedback.shared.announce(L10n.text("The meeting was recorded without any sound.")) }
-        else { enqueue(meeting.id) }
+        let id = meeting.id
+        if nothingCaptured {
+            Feedback.shared.announce(L10n.text("The meeting was recorded without any sound."))
+            Task { await package(id) }
+        } else {
+            activities[id] = .waiting
+            Task { await package(id); enqueue(id) }
+        }
+    }
+
+    /// Turns the crash-proof stream into a regular `.m4a`. Whatever goes wrong, the meeting keeps
+    /// pointing at a file that exists: the stream goes away only after the new name is saved.
+    private func package(_ id: UUID) async {
+        guard let live = meeting(id)?.audioURL, live.pathExtension == LiveRecording.fileExtension else { return }
+        do {
+            let packaged = try await LiveRecording.package(live)
+            guard let meeting = meeting(id) else {   // deleted meanwhile
+                try? FileManager.default.removeItem(at: packaged)
+                return
+            }
+            meeting.audioFileName = packaged.lastPathComponent
+            try container.mainContext.save()
+            try? FileManager.default.removeItem(at: live)
+        } catch {
+            Log.asr.error("packaging a recording failed, keeping the stream: \(String(describing: error), privacy: .public)")
+        }
     }
 
     /// Below this peak RMS a source is treated as silent (no audio captured).
     private static let silenceThreshold: Float = 0.0008
     // Stored in `statusDetail`, one per line, and translated when shown.
     static let onlyMicrophoneNote = "The other side wasn't recorded, only your microphone. Allow whisp in System Settings → Privacy & Security → Screen & System Audio Recording."
+    static let recoveredNote = "whisp closed unexpectedly during this meeting. Everything recorded up to that moment was recovered."
     static let cutShortNote = "The end of the recording is missing: the file couldn't be written."
     static let skippedNote = "Some fragments couldn't be recognized and are missing from the text."
     static let speakersNote = "Participants couldn't be told apart, so the other side is shown as one speaker."
@@ -190,7 +215,7 @@ final class ConferenceController {
         guard activities[meeting.id] == nil else { return }
         if meeting.transcript.isEmpty { meeting.status = .pending }
         meeting.statusDetail = meeting.statusDetail.split(separator: "\n").map(String.init)
-            .filter { $0 == Self.onlyMicrophoneNote || $0 == Self.cutShortNote }.joined(separator: "\n")
+            .filter { [Self.onlyMicrophoneNote, Self.cutShortNote, Self.recoveredNote].contains($0) }.joined(separator: "\n")
         save()
         enqueue(meeting.id)
     }
@@ -202,8 +227,29 @@ final class ConferenceController {
         activities[id] = nil
     }
 
-    /// Meetings whose transcription a quit or a crash interrupted.
+    /// Recordings a crash or a power cut left without a meeting.
+    private func recoverAbandoned() {
+        // Another copy of whisp may be recording into the same folder right now.
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").count <= 1,
+              let directory = try? AppConstants.conferenceRecordingsDirectory(),
+              let meetings = try? container.mainContext.fetch(FetchDescriptor<Conference>()) else { return }
+        let found = LiveRecording.abandoned(in: directory, known: Set(meetings.map(\.audioFileName)))
+        guard !found.isEmpty else { return }
+        for recording in found {
+            let date = recording.startedAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.locale))
+            let meeting = Conference(title: "\(L10n.text("Meeting")) · \(date)", audioFileName: recording.url.lastPathComponent,
+                                     createdAt: recording.startedAt, durationMs: Int(recording.duration * 1000))
+            meeting.status = .pending
+            meeting.statusDetail = Self.recoveredNote
+            container.mainContext.insert(meeting)
+        }
+        save()
+        Feedback.shared.announce(L10n.text("Recovered a meeting that was interrupted by a crash."), .success)
+    }
+
+    /// Meetings whose recording or transcription a quit or a crash interrupted.
     func resumeUnfinished() {
+        recoverAbandoned()
         let pending = Conference.Status.pending.rawValue, resumedRaw = Conference.Status.resumed.rawValue
         let unfinished = (try? container.mainContext.fetch(FetchDescriptor<Conference>(
             predicate: #Predicate { $0.statusRaw == pending || $0.statusRaw == resumedRaw },
@@ -242,6 +288,7 @@ final class ConferenceController {
 
     private func process(_ id: UUID) async {
         defer { activities[id] = nil }
+        await package(id)   // left over when the app quit right after the recording
         guard let meeting = meeting(id), let url = meeting.audioURL else { return }
         activities[id] = .preparing
         let replacing = !meeting.transcript.isEmpty && meeting.status == .finished
