@@ -46,6 +46,9 @@ struct SettingsView: View {
     @AppStorage("forceLocalEnhancement") private var forceLocalEnhancement = false
     @AppStorage("conferenceMode") private var conferenceMode = "duo"
     @AppStorage("didOnboard") private var didOnboard = false
+    @AppStorage(MeetingNotes.enabledKey) private var meetingNotesEnabled = true
+    @AppStorage(MeetingNotes.folderKey) private var meetingNotesFolder = ""
+    private let notes = MeetingNotes.shared
     @State private var audioDevices = AudioDevicesModel()
     @State private var micLevel = MicLevelMonitor()
     @State private var apiKey = ""
@@ -638,6 +641,50 @@ struct SettingsView: View {
         }
     }
 
+    private var meetingNotesSection: some View {
+        Section {
+            Toggle(isOn: $meetingNotesEnabled) {
+                Text("Save meeting notes")
+                Text("Every transcribed meeting is saved as a Markdown file.")
+            }
+            .onChange(of: meetingNotesEnabled) { _, on in if on { notes.addMissing(in: modelContext) } }
+            LabeledContent {
+                HStack(spacing: 8) {
+                    if !meetingNotesFolder.isEmpty {
+                        Button("Use whisp's folder") { notes.setFolder(nil, in: modelContext) }.buttonStyle(.whisp(.link))
+                    }
+                    if let folder = notes.folder {
+                        Button("Show in Finder") { NSWorkspace.shared.open(folder) }.buttonStyle(.whisp())
+                    }
+                    Button("Choose…", action: chooseNotesFolder).buttonStyle(.whisp())
+                }
+            } label: {
+                Text("Notes folder")
+                Text(((notes.folder?.path ?? meetingNotesFolder) as NSString).abbreviatingWithTildeInPath)
+                    .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                if notes.folder == nil {
+                    Text("This folder can't be found. Connect the drive or choose another folder.").foregroundStyle(Theme.danger)
+                } else if let problem = notes.problem {
+                    Text(problem).foregroundStyle(Theme.danger)
+                }
+            }
+        } header: {
+            Text("Meeting notes")
+        } footer: {
+            Text("A note is updated when the meeting changes, unless you edited the file yourself. Changing the folder moves the existing notes.")
+        }
+    }
+
+    private func chooseNotesFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = notes.folder
+        panel.prompt = L10n.text("Choose")
+        if panel.runModal() == .OK, let url = panel.url { notes.setFolder(url, in: modelContext) }
+    }
+
     private var dataContent: some View {
         Form {
             Section {
@@ -650,6 +697,7 @@ struct SettingsView: View {
                     Text("Replay the onboarding — permissions, mic check, and a tour of the features.")
                 }
             }
+            meetingNotesSection
             Section {
                 LabeledContent {
                     Button("Export…", action: exportSettings).buttonStyle(.whisp())
@@ -764,7 +812,7 @@ struct SettingsView: View {
         "hotkeyKeyCode", "hotkeyModifiers", "hotkeyMode", "conferenceHotkeyKeyCode", "conferenceHotkeyModifiers",
         "filePickerHotkeyKeyCode", "filePickerHotkeyModifiers", "conferenceMode",
         "enhancementStyle", "enhancementProvider", "enhancementModel", "enhancementPrompt", "enhancementAppRules",
-        "forceLocalEnhancement", "commandModeEnabled", ThemePalette.storageKey, "colorScheme", "appLanguage",
+        "forceLocalEnhancement", "commandModeEnabled", MeetingNotes.enabledKey, ThemePalette.storageKey, "colorScheme", "appLanguage",
     ]
 
     private func exportSettings() {

@@ -45,7 +45,7 @@ struct ConferencesView: View {
             Button("Delete", role: .destructive) { delete(meeting) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("The recording and its transcript will be deleted from this Mac. This can't be undone.")
+            Text("The recording, its transcript and note will be deleted from this Mac. This can't be undone.")
         }
     }
 
@@ -110,6 +110,7 @@ struct ConferencesView: View {
         controller.cancelTranscription(of: conf.id)
         if let url = conf.audioURL { try? FileManager.default.removeItem(at: url) }
         if let url = conf.echoCleanedAudioURL { try? FileManager.default.removeItem(at: url) }
+        MeetingNotes.shared.delete(conf)
         let nextID = filtered.first { $0.id != conf.id }?.id
         modelContext.delete(conf)
         modelContext.saveOrWarn()
@@ -268,7 +269,7 @@ private struct ConferenceDetail: View {
                         }
                         HStack(spacing: 6) {
                             Text(conference.createdAt, format: .dateTime.day().month().year().hour().minute())
-                            if conference.durationMs > 0 { Text("·"); Text(durationText) }
+                            if conference.durationMs > 0 { Text("·"); Text(conference.durationText) }
                         }
                         .font(.callout.monospacedDigit()).foregroundStyle(Theme.secondaryText)
                     }
@@ -278,6 +279,10 @@ private struct ConferenceDetail: View {
                             .help("Copy transcript")
                         Button("Save transcript", systemImage: "square.and.arrow.down", action: saveTranscript)
                             .help("Save transcript as Markdown or plain text")
+                        if let note = MeetingNotes.shared.file(for: conference) {
+                            Button("Show the note in Finder", systemImage: "doc.text") { NSWorkspace.shared.activateFileViewerSelecting([note]) }
+                                .help("Show the note in Finder")
+                        }
                         Button("Transcribe again", systemImage: "arrow.clockwise") { controller.transcribe(conference) }
                             .help("Transcribe again with the current settings")
                             .disabled(controller.activities[conference.id] != nil || !audioExists)
@@ -404,6 +409,7 @@ private struct ConferenceDetail: View {
             let meeting = try context.fetch(FetchDescriptor<Conference>(predicate: #Predicate { $0.id == id })).first
             meeting?.summary = summary
             try context.save()
+            if let meeting { MeetingNotes.shared.update(meeting) }
         }
     }
 
@@ -456,6 +462,7 @@ private struct ConferenceDetail: View {
         }
         conference.speakerNames = SpeakerNames.encode(map)
         modelContext.saveOrWarn()
+        MeetingNotes.shared.update(conference)
         withAnimation(.easeOut(duration: 0.15)) { isRenamingSpeakers = false }
     }
 
@@ -464,6 +471,7 @@ private struct ConferenceDetail: View {
         conference.title = draftTitle
         isEditingTitle = false
         modelContext.saveOrWarn()
+        MeetingNotes.shared.update(conference)
     }
 
     private var cleanedAudioExists: Bool {
@@ -485,12 +493,6 @@ private struct ConferenceDetail: View {
         echoCleaningStore.clean(conference, in: modelContext)
     }
 
-    private var durationText: String {
-        let total = conference.durationMs / 1000
-        let minutes = total / 60, seconds = total % 60
-        return minutes > 0 ? L10n.text("\(minutes) min \(seconds) s") : L10n.text("\(seconds) s")
-    }
-
     /// Copies what the .txt export writes: the record's current title, its metadata, and the
     /// transcript with the speaker names as renamed.
     private func copyTranscript() {
@@ -507,31 +509,15 @@ private struct ConferenceDetail: View {
         // Pre-filled with the record's current title — editable, so the file can be named anything.
         panel.nameFieldStringValue = Self.exportFileName(conference.title) + ".md"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let text = url.pathExtension.lowercased() == "txt" ? plainTextExport : markdownExport
+        let text = url.pathExtension.lowercased() == "txt" ? plainTextExport : conference.markdown
         Feedback.shared.perform(success: L10n.text("Transcript saved"), failure: L10n.text("Couldn't save the transcript.")) {
             try text.write(to: url, atomically: true, encoding: .utf8)
         }
     }
 
-    private var markdownExport: String {
-        let names = SpeakerNames.decode(conference.speakerNames)
-        var out = ["# \(conference.title.isEmpty ? L10n.text("Meeting") : conference.title)", "", metaLine]
-        if !conference.summary.isEmpty { out += ["", "## \(L10n.text("Summary"))", "", conference.summary] }
-        out += ["", "## \(L10n.text("Transcript"))", ""]
-        for line in conference.transcript.split(separator: "\n").map(String.init) {
-            if let turn = SpeakerNames.speakerLine(line) {
-                out.append("**\(SpeakerNames.display(turn.speaker, names)):** \(turn.text)")
-            } else {
-                out.append(line)
-            }
-            out.append("")   // blank line between turns so Markdown keeps them apart
-        }
-        return out.joined(separator: "\n")
-    }
-
     private var plainTextExport: String {
         let names = SpeakerNames.decode(conference.speakerNames)
-        var out = [conference.title.isEmpty ? L10n.text("Meeting") : conference.title, metaLine]
+        var out = [conference.title.isEmpty ? L10n.text("Meeting") : conference.title, conference.metaLine]
         if !conference.summary.isEmpty { out += ["", L10n.text("Summary"), "-------", conference.summary] }
         out += ["", L10n.text("Transcript"), "----------"]
         for line in conference.transcript.split(separator: "\n").map(String.init) {
@@ -542,11 +528,6 @@ private struct ConferenceDetail: View {
             }
         }
         return out.joined(separator: "\n") + "\n"
-    }
-
-    private var metaLine: String {
-        let date = conference.createdAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.locale))
-        return conference.durationMs > 0 ? "\(date) · \(durationText)" : date
     }
 
     /// Finder-safe base name: the title minus the separators macOS mangles in file names.

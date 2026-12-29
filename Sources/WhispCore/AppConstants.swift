@@ -24,6 +24,14 @@ public enum AppConstants: Sendable {
         return dir
     }
 
+    /// `~/Library/Application Support/Whisp/Meeting Notes`, created on demand: where meeting notes go
+    /// until the user chooses a folder.
+    public static func meetingNotesDirectory() throws -> URL {
+        let dir = try applicationSupportDirectory().appendingPathComponent("Meeting Notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     /// `~/Library/Application Support/Whisp/FileTranscriptions`, created on demand. Holds copies of
     /// the audio/video files transcribed via the Transcribe Files card.
     public static func fileTranscriptionsDirectory() throws -> URL {

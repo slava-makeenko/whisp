@@ -250,6 +250,7 @@ final class ConferenceController {
     /// Meetings whose recording or transcription a quit or a crash interrupted.
     func resumeUnfinished() {
         recoverAbandoned()
+        MeetingNotes.shared.addMissing(in: container.mainContext)
         let pending = Conference.Status.pending.rawValue, resumedRaw = Conference.Status.resumed.rawValue
         let unfinished = (try? container.mainContext.fetch(FetchDescriptor<Conference>(
             predicate: #Predicate { $0.statusRaw == pending || $0.statusRaw == resumedRaw },
@@ -328,6 +329,7 @@ final class ConferenceController {
             addNote(reason, to: meeting)
         }
         save()
+        MeetingNotes.shared.update(meeting)
     }
 
     private func show(_ update: ConferenceTranscriber.Update, for id: UUID, partialText: Bool) {

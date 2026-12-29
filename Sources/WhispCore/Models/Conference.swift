@@ -25,6 +25,9 @@ public final class Conference {
     public var statusRaw: String = ""
     /// Why transcription failed — a fixed English string the UI translates.
     public var statusDetail: String = ""
+    /// The Markdown note saved for this meeting and the fingerprint of its last written text (`NoteFile`).
+    public var noteFileName: String = ""
+    public var noteFingerprint: String = ""
 
     public init() {}
 
