@@ -35,9 +35,7 @@ enum TranscriptSummarizer {
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw SummarizerError.emptyTranscript }
 
-        guard let key = (try? KeychainSecretStore().get(provider.secretKey)) ?? nil, !key.isEmpty else {
-            throw SummarizerError.noKey
-        }
+        guard let key = apiKey else { throw SummarizerError.noKey }
         let enhancer = URLSessionLLMEnhancer(apiKey: key)
         let llmProvider = provider.llmProvider(model: UserDefaults.standard.string(forKey: "enhancementModel") ?? "")
 
@@ -75,6 +73,16 @@ enum TranscriptSummarizer {
     static var provider: EnhancementProvider {
         EnhancementProvider(rawValue: UserDefaults.standard.string(forKey: "enhancementProvider") ?? "") ?? .openAI
     }
+
+    /// Local is chosen in Settings, yet the text would leave the Mac: the user has to agree first.
+    static var needsConsent: Bool {
+        UserDefaults.standard.bool(forKey: "forceLocalEnhancement") && apiKey != nil
+    }
+
+    private static var apiKey: String? {
+        guard let key = (try? KeychainSecretStore().get(provider.secretKey)) ?? nil, !key.isEmpty else { return nil }
+        return key
+    }
 }
 
 /// Reusable summary block for a transcript detail (conferences + files): a Summarize button, progress,
@@ -86,9 +94,11 @@ struct TranscriptSummaryView: View {
     let save: @MainActor (String) throws -> Void
     @Environment(SummaryStore.self) private var store
     @Environment(AppRuntime.self) private var runtime
+    @State private var askingToSend = false
 
     var body: some View {
         let work = store[id]
+        let provider = TranscriptSummarizer.provider.displayName
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles").font(.body).foregroundStyle(Theme.accent)
@@ -106,9 +116,15 @@ struct TranscriptSummaryView: View {
                         .labelStyle(.iconOnly).buttonStyle(.whisp(.quiet)).help("Copy summary")
                     }
                     Button(LocalizedStringKey(summary.isEmpty ? "Summarize" : "Regenerate")) {
-                        store.generate(for: id, transcript: transcript, save: save)
+                        if TranscriptSummarizer.needsConsent { askingToSend = true } else { generate() }
                     }
                     .buttonStyle(.whisp())
+                    .confirmationDialog("Send the transcript to \(provider)?", isPresented: $askingToSend) {
+                        Button("Send and summarize") { generate() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("You chose Local in Settings → AI, but summaries can only be made in the cloud for now. The text will be sent to \(provider); the recording stays on this Mac.")
+                    }
                 }
             }
             .font(.callout)
@@ -131,11 +147,15 @@ struct TranscriptSummaryView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if work.task == nil, work.error == nil {
-                Text("Generate a TL;DR, key points, decisions and action items from the transcript.")
+                Text("Generate a TL;DR, key points, decisions and action items. The text is sent to \(provider); the recording stays on this Mac.")
                     .font(.callout).foregroundStyle(Theme.mutedText)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 8)
+    }
+
+    private func generate() {
+        store.generate(for: id, transcript: transcript, save: save)
     }
 }
