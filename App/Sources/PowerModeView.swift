@@ -41,7 +41,7 @@ struct PowerModeView: View {
                         }
                         Button("Delete rule", systemImage: "trash", role: .destructive) { deleteRule(rule.bundleID) }
                             .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
+                            .buttonStyle(.whisp(.quiet)).help("Delete rule")
                     }
                 }
                 Menu("Add app…") {
@@ -49,12 +49,13 @@ struct PowerModeView: View {
                         Button(app.name) { addRule(bundleID: app.bundleID, name: app.name) }
                     }
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.whisp())
                 .fixedSize()
             } header: {
                 Text("Per-app formatting")
             } footer: {
-                Text("In Auto mode, dictating into one of these apps uses its style instead of the per-app heuristic. A specific mode (chosen on Home or in the menu bar) overrides Auto entirely. Only text is sent to an LLM — never audio.")
+                Text("In Auto mode, dictating into one of these apps uses its style instead of the per-app heuristic. A specific mode (chosen in Settings → AI or in the menu bar) overrides Auto entirely. Only text is sent to an LLM — never audio.")
             }
         }
         .formStyle(CardFormStyle(rowHeight: 46))

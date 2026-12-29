@@ -5,6 +5,17 @@ import UniformTypeIdentifiers
 import WhispCore
 
 struct HistoryView: View {
+    /// Human-readable engine name for a stored `TranscriptionBackendID` raw value.
+    static func engineName(_ raw: String) -> String {
+        switch raw {
+        case "nativeSpeech":       "Apple Speech"
+        case "fluidAudioParakeet": "Parakeet v3"
+        case "whisper":            "WhisperKit"
+        case "whisperCpp":         "whisper.cpp"
+        default:                   raw
+        }
+    }
+
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Transcription.createdAt, order: .reverse) private var items: [Transcription]
     // SceneStorage so a palette change (which re-creates the root via .id) keeps this state.
@@ -33,16 +44,20 @@ struct HistoryView: View {
             ForEach(sections, id: \.day) { section in
                 Section {
                     ForEach(section.items) { item in
-                        HistoryEntryRow(item: item, sourceApp: sourceAppName(for: item)) { delete(item) }
+                        HistoryEntryRow(item: item, sourceApp: sourceAppName(for: item), query: searchText) { delete(item) }
                             .tag(item.id)
+                            .selectableRow(selected: selection == item.id)
                     }
                 } header: {
-                    if Calendar.current.isDateInToday(section.day) { Text("Today") }
-                    else if Calendar.current.isDateInYesterday(section.day) { Text("Yesterday") }
-                    else { Text(section.day, format: .dateTime.day().month(.wide).year()) }
+                    VStack(alignment: .leading, spacing: 6) {
+                        dayTitle(section.day)
+                            .font(.callout.weight(.semibold)).foregroundStyle(Theme.secondaryText)
+                        Rectangle().fill(Theme.hairline).frame(height: 1)
+                    }
                 }
             }
         }
+        .onDeleteCommand { if let selected { delete(selected) } }
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
         .background(Theme.windowBG)
@@ -72,55 +87,91 @@ struct HistoryView: View {
         }
         .onChange(of: selection) { _, id in inspectorPresented = id != nil }
         .onChange(of: filtered.map(\.id)) { _, ids in
-            if let selection, !ids.contains(selection) { self.selection = nil }
+            if let selection, ids.contains(selection) { return }
+            selection = ids.first
         }
+        .onAppear {
+            if selected == nil, let first = filtered.first {
+                selection = first.id
+                inspectorPresented = true
+            }
+        }
+    }
+
+    @ViewBuilder private func dayTitle(_ day: Date) -> some View {
+        if Calendar.current.isDateInToday(day) { Text("Today") }
+        else if Calendar.current.isDateInYesterday(day) { Text("Yesterday") }
+        else { Text(day, format: .dateTime.day().month(.wide).year()) }
     }
 
     private func inspector(for item: Transcription) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Dictation").font(.headline)
-                Text(item.text).font(.body).textSelection(.enabled)
-                Divider()
-                LabeledContent("Date") {
-                    Text(item.createdAt, format: .dateTime.day().month().year().hour().minute())
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(alignment: .center) {
+                HStack(spacing: 0) {
+                    dayTitle(Calendar.current.startOfDay(for: item.createdAt))
+                    Text(", ") + Text(item.createdAt, format: .dateTime.hour().minute())
+                    Text(" · \(sourceAppName(for: item))").lineLimit(1)
                 }
-                LabeledContent("App", value: sourceAppName(for: item))
-                if item.durationMs > 0 {
-                    LabeledContent("Duration") {
-                        Text(Duration.milliseconds(item.durationMs), format: .time(pattern: .minuteSecond))
-                            .monospacedDigit()
+                .font(.callout).foregroundStyle(Theme.secondaryText)
+                Spacer()
+                Button("Copy", systemImage: "doc.on.doc") { copy(item) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.whisp(.icon))
+                    .help("Copy")
+            }
+            ScrollView {
+                Text(item.text).font(.title3).foregroundStyle(Theme.primaryText)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 12) {
+                GridRow {
+                    if item.durationMs > 0 {
+                        metadata("Duration") {
+                            Text(Duration.milliseconds(item.durationMs), format: .time(pattern: .minuteSecond))
+                                .monospacedDigit()
+                        }
+                    }
+                    if item.wordCount > 0 {
+                        metadata("Words") { Text(item.wordCount, format: .number) }
                     }
                 }
-                if item.wordCount > 0 {
-                    LabeledContent("Words") { Text(item.wordCount, format: .number) }
+                if !item.backend.isEmpty {
+                    GridRow { metadata("Engine") { Text(Self.engineName(item.backend)) } }
                 }
-                HStack {
-                    Button("Copy", systemImage: "doc.on.doc") { copy(item) }
-                    Button("Delete", systemImage: "trash", role: .destructive) { delete(item) }
-                }
-                .buttonStyle(.bordered)
             }
-            .foregroundStyle(Theme.primaryText)
-            .padding()
+            HStack {
+                Button("Copy", systemImage: "doc.on.doc") { copy(item) }
+                    .buttonStyle(.whisp(.prominent))
+                Button("Delete", systemImage: "trash", role: .destructive) { delete(item) }
+                    .buttonStyle(.whisp())
+            }
         }
-        .background(Theme.windowBG)
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.cardBG)
+    }
+
+    private func metadata<V: View>(_ title: LocalizedStringKey, @ViewBuilder value: () -> V) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(Theme.secondaryText)
+            value().font(.callout).foregroundStyle(Theme.primaryText)
+        }
     }
 
     private func sourceAppName(for item: Transcription) -> String {
-        guard let bundleID = item.appBundleID else { return String(localized: "Unknown app") }
+        guard let bundleID = item.appBundleID else { return L10n.text("Unknown app") }
         return HistoryAppNames.name(for: bundleID)
     }
 
     private func copy(_ item: Transcription) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(item.text, forType: .string)
+        Feedback.shared.copy(item.text)
     }
 
     private func delete(_ item: Transcription) {
         if selection == item.id { selection = nil; inspectorPresented = false }
         modelContext.delete(item)
-        try? modelContext.save()
+        modelContext.saveOrWarn()
     }
 
     private func exportCSV(_ filtered: [Transcription]) {
@@ -128,7 +179,9 @@ struct HistoryView: View {
         panel.nameFieldStringValue = "whisp-history.csv"
         panel.allowedContentTypes = [.commaSeparatedText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        try? csv(for: filtered).write(to: url, atomically: true, encoding: .utf8)
+        Feedback.shared.perform(success: L10n.text("History exported"), failure: L10n.text("Couldn't export the history.")) {
+            try csv(for: filtered).write(to: url, atomically: true, encoding: .utf8)
+        }
     }
 
     private func csv(for filtered: [Transcription]) -> String {
@@ -163,32 +216,44 @@ private enum HistoryAppNames {
 private struct HistoryEntryRow: View {
     let item: Transcription
     let sourceApp: String
+    let query: String
     let onDelete: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text(item.createdAt, format: .dateTime.hour().minute())
-                .font(.callout.monospacedDigit()).foregroundStyle(Theme.mutedText)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.text).lineLimit(2).foregroundStyle(Theme.primaryText)
-                Text(sourceApp).font(.callout).foregroundStyle(Theme.secondaryText)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(sourceApp).font(.callout.weight(.semibold)).foregroundStyle(Theme.primaryText)
+                Spacer()
+                Text(item.createdAt, format: .dateTime.hour().minute())
+                    .font(.callout.monospacedDigit()).foregroundStyle(Theme.secondaryText)
             }
-            Spacer()
-            Button("Copy", systemImage: "doc.on.doc", action: copy)
-                .labelStyle(.iconOnly)
-            Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
-                .labelStyle(.iconOnly)
+            Text(highlighted).font(.body).foregroundStyle(Theme.primaryText).lineLimit(2)
         }
-        .buttonStyle(.borderless)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8).padding(.horizontal, 12)
         .contextMenu {
             Button("Copy", systemImage: "doc.on.doc", action: copy)
             Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
         }
     }
 
+    private var highlighted: AttributedString {
+        var attributed = AttributedString(item.text)
+        guard !query.isEmpty else { return attributed }
+        let text = item.text
+        var from = text.startIndex
+        while from < text.endIndex,
+              let r = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive], range: from..<text.endIndex, locale: .current),
+              !r.isEmpty {
+            if let lo = AttributedString.Index(r.lowerBound, within: attributed),
+               let hi = AttributedString.Index(r.upperBound, within: attributed) {
+                attributed[lo..<hi].backgroundColor = Theme.peach
+            }
+            from = r.upperBound
+        }
+        return attributed
+    }
+
     private func copy() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(item.text, forType: .string)
+        Feedback.shared.copy(item.text)
     }
 }

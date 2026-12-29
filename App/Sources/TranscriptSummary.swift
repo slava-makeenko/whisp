@@ -35,131 +35,101 @@ enum TranscriptSummarizer {
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw SummarizerError.emptyTranscript }
 
-        let defaults = UserDefaults.standard
-        let provider = EnhancementProvider(rawValue: defaults.string(forKey: "enhancementProvider") ?? "openai") ?? .openAI
         guard let key = (try? KeychainSecretStore().get(provider.secretKey)) ?? nil, !key.isEmpty else {
             throw SummarizerError.noKey
         }
         let enhancer = URLSessionLLMEnhancer(apiKey: key)
-        let llmProvider = provider.llmProvider(model: defaults.string(forKey: "enhancementModel") ?? "")
+        let llmProvider = provider.llmProvider(model: UserDefaults.standard.string(forKey: "enhancementModel") ?? "")
 
-        /// One LLM call with rate-limit handling: a long meeting fires many requests in a row, which
-        /// trips per-minute token limits (Groq free tier: HTTP 429). Back off and retry so the whole
-        /// map-reduce survives instead of dying mid-way.
         func call(_ input: String, _ system: String, label: String) async throws -> String {
-            var attempt = 0
-            while true {
-                if let progress { await progress(label) }
-                do {
-                    return try await enhancer.enhance(input, prompt: system, provider: llmProvider)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                } catch LLMError.badResponse(let code) where (code == 429 || code >= 500) && attempt < 5 {
-                    attempt += 1
-                    let delay = min(90, 20 * attempt)   // rate-limit windows are per-minute
-                    if let progress { await progress("\(label) — provider busy, retrying in \(delay)s…") }
-                    try await Task.sleep(for: .seconds(Double(delay)))
-                }
+            await progress?(label)
+            return try await enhancer.enhanceWithRetry(input, prompt: system, provider: llmProvider) { delay in
+                await progress?(L10n.text("\(label) The provider is busy, retrying in \(delay) s"))
             }
         }
 
         // Short transcript → one shot.
-        if text.count <= chunkBudget { return try await call(text, finalPrompt, label: "Summarizing…") }
+        if text.count <= chunkBudget { return try await call(text, finalPrompt, label: L10n.text("Summarizing…")) }
 
         // Map: summarize each chunk into partial notes.
-        let parts = chunks(of: text)
+        let parts = TextChunker.chunks(of: text, limit: chunkBudget)
         var notes: [String] = []
         for (index, chunk) in parts.enumerated() {
-            notes.append(try await call(chunk, chunkPrompt, label: "Part \(index + 1) of \(parts.count)…"))
+            notes.append(try await call(chunk, chunkPrompt, label: L10n.text("Part \(index + 1) of \(parts.count)…")))
         }
 
-        // Reduce: if the merged notes are still too big, collapse them a level first.
+        // Reduce: collapse the notes until they fit into one request.
         var merged = notes.joined(separator: "\n\n")
-        if merged.count > chunkBudget {
-            var second: [String] = []
-            for chunk in chunks(of: merged) {
-                second.append(try await call(chunk, chunkPrompt, label: "Merging notes…"))
+        while merged.count > chunkBudget {
+            var shorter: [String] = []
+            for chunk in TextChunker.chunks(of: merged, limit: chunkBudget) {
+                shorter.append(try await call(chunk, chunkPrompt, label: L10n.text("Merging notes…")))
             }
-            merged = second.joined(separator: "\n\n")
+            let next = shorter.joined(separator: "\n\n")
+            guard next.count < merged.count else { break }
+            merged = next
         }
-        return try await call(merged, finalPrompt, label: "Finalizing…")
+        return try await call(merged, finalPrompt, label: L10n.text("Finalizing…"))
     }
 
-    /// Splits `text` into <=`chunkBudget` pieces on line boundaries (transcripts are one turn/line).
-    private static func chunks(of text: String) -> [String] {
-        var result: [String] = []
-        var current = ""
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if current.count + line.count + 1 > chunkBudget, !current.isEmpty {
-                result.append(current); current = ""
-            }
-            current += (current.isEmpty ? "" : "\n") + line
-        }
-        if !current.isEmpty { result.append(current) }
-        return result
+    static var provider: EnhancementProvider {
+        EnhancementProvider(rawValue: UserDefaults.standard.string(forKey: "enhancementProvider") ?? "") ?? .openAI
     }
 }
 
 /// Reusable summary block for a transcript detail (conferences + files): a Summarize button, progress,
 /// the rendered summary, and regenerate/error states.
 struct TranscriptSummaryView: View {
+    let id: UUID
     let transcript: String
-    @Binding var summary: String
-    let onSave: () -> Void
-
-    @State private var running = false
-    @State private var progressText = ""
-    @State private var error: String?
+    let summary: String
+    let save: @MainActor (String) throws -> Void
+    @Environment(SummaryStore.self) private var store
 
     var body: some View {
+        let work = store[id]
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles").font(.body).foregroundStyle(Theme.accent)
                 Text("Summary").font(.title3.weight(.semibold)).foregroundStyle(Theme.primaryText)
                 Spacer()
-                if running {
-                    if !progressText.isEmpty {
-                        Text(progressText).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.secondaryText)
-                    }
+                if work.task != nil {
+                    Text(work.progress).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.secondaryText)
                     ProgressView().controlSize(.small)
+                    Button("Cancel") { store.remove(id) }.buttonStyle(.whisp(.link))
                 } else {
-                    Button(summary.isEmpty ? "Summarize" : "Regenerate") { Task { await run() } }
-                        .font(.callout.weight(.medium)).foregroundStyle(Theme.accent)
-                        .buttonStyle(.bordered)
-                        .disabled(transcript.isEmpty)
+                    if !summary.isEmpty {
+                        Button("Copy summary", systemImage: "doc.on.doc") {
+                            Feedback.shared.copy(summary, confirmation: L10n.text("Summary copied"))
+                        }
+                        .labelStyle(.iconOnly).buttonStyle(.whisp(.quiet)).help("Copy summary")
+                    }
+                    Button(LocalizedStringKey(summary.isEmpty ? "Summarize" : "Regenerate")) {
+                        store.generate(for: id, transcript: transcript, save: save)
+                    }
+                    .buttonStyle(.whisp())
                 }
             }
+            .font(.callout)
 
-            if let error {
-                Text(error).font(.callout).foregroundStyle(Theme.secondaryText)
+            if let error = work.error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(Theme.danger)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if !summary.isEmpty {
-                Text(LocalizedStringKey(summary))   // renders the model's **markdown** emphasis
+            }
+            if !summary.isEmpty {
+                // Inline-only markdown keeps the model's line breaks and bullets.
+                Text((try? AttributedString(markdown: summary, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+                     ?? AttributedString(summary))
                     .font(.body).foregroundStyle(Theme.primaryText)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            } else if !running {
+            } else if work.task == nil, work.error == nil {
                 Text("Generate a TL;DR, key points, decisions and action items from the transcript.")
                     .font(.callout).foregroundStyle(Theme.mutedText)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 8)
-    }
-
-    private func run() async {
-        running = true; error = nil; progressText = ""
-        defer { running = false; progressText = "" }
-        do {
-            summary = try await TranscriptSummarizer.summarize(transcript) { progressText = $0 }
-            onSave()
-        } catch SummarizerError.noKey {
-            error = "Connect a cloud key in Settings → AI to generate summaries."
-        } catch LLMError.badResponse(let code) {
-            error = code == 429
-                ? "Provider rate limit reached — long meetings need many requests. Wait a minute and press Regenerate, or pick a model with higher limits in Settings → AI."
-                : "Provider error (HTTP \(code)). Check the model and key in Settings → AI, then Regenerate."
-        } catch let failure {
-            error = "Couldn't generate a summary — \(failure.localizedDescription)"
-        }
     }
 }

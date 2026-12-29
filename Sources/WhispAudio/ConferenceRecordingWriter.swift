@@ -5,12 +5,15 @@ import AVFoundation
 /// float frames; the encode happens off the audio callback on a private serial queue so the IO cycle
 /// never blocks on file I/O.
 ///
-/// `@unchecked Sendable`: all mutable state (`file`, `failed`) is confined to `queue`.
+/// `@unchecked Sendable`: all mutable state is confined to `queue`.
 public final class ConferenceRecordingWriter: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.slavamakeenko.whisp.conference.writer", qos: .userInitiated)
     private let file: AVAudioFile
+    public let url: URL
     private let format: AVAudioFormat
     private var failed = false
+    private var closed = false
+    private var converter: AVAudioConverter?
 
     /// Creates an AAC `.m4a` at `url`, encoding `channels`-channel float audio at `sampleRate`.
     public init(url: URL, sampleRate: Double, channels: AVAudioChannelCount) throws {
@@ -25,15 +28,20 @@ public final class ConferenceRecordingWriter: @unchecked Sendable {
         self.file = try AVAudioFile(forWriting: url, settings: settings,
                                     commonFormat: .pcmFormatFloat32, interleaved: false)
         self.format = file.processingFormat
+        self.url = url
     }
 
     /// Appends `frames` frames. `channelData[c]` holds `frames` floats for channel `c`; a mono mix
-    /// passes a single-element array.
-    public func append(_ channelData: [[Float]], frames: Int) {
+    /// passes a single-element array. `sampleRate` may differ from the file's (the microphone was
+    /// swapped mid-recording) — the samples are then resampled so the recording keeps its speed.
+    public func append(_ channelData: [[Float]], frames: Int, sampleRate: Double? = nil) {
         guard frames > 0, !channelData.isEmpty else { return }
         queue.async { [self] in
-            guard !failed,
-                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+            let rate = sampleRate ?? format.sampleRate
+            guard !failed, !closed,
+                  let source = rate == format.sampleRate
+                    ? format : AVAudioFormat(standardFormatWithSampleRate: rate, channels: format.channelCount),
+                  let buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(frames)),
                   let dst = buffer.floatChannelData else { return }
             buffer.frameLength = AVAudioFrameCount(frames)
             for c in 0..<Int(format.channelCount) {
@@ -43,12 +51,37 @@ public final class ConferenceRecordingWriter: @unchecked Sendable {
                     dst[c].update(from: base, count: min(frames, p.count))
                 }
             }
-            do { try file.write(from: buffer) } catch { failed = true }
+            guard let output = source == format ? buffer : resampled(buffer) else { return }
+            do { try file.write(from: output) } catch { failed = true }
         }
     }
 
-    /// Drains pending writes; the file finalizes when this writer is released.
+    /// True once a write failed (disk full, volume gone): everything after that point is missing.
+    public var didFail: Bool { queue.sync { failed } }
+
+    /// Drains pending writes and finalizes the file, so it is readable as soon as this returns.
     public func finish() {
-        queue.sync { }
+        queue.sync {
+            guard !closed else { return }
+            closed = true
+            file.close()
+        }
+    }
+
+    private func resampled(_ input: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        if converter?.inputFormat != input.format {
+            converter = AVAudioConverter(from: input.format, to: format)
+        }
+        let capacity = AVAudioFrameCount(Double(input.frameLength) * format.sampleRate / input.format.sampleRate) + 1024
+        guard let converter, let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+        var pending: AVAudioPCMBuffer? = input
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, inputStatus in
+            guard let buffer = pending else { inputStatus.pointee = .noDataNow; return nil }
+            pending = nil
+            inputStatus.pointee = .haveData
+            return buffer
+        }
+        return status == .error || output.frameLength == 0 ? nil : output
     }
 }

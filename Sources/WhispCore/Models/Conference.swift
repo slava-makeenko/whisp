@@ -21,6 +21,10 @@ public final class Conference {
     public var summary: String = ""
     /// JSON map of diarized label → custom display name (e.g. {"Собеседник 1":"Аня"}). Empty = none.
     public var speakerNames: String = ""
+    /// `Status` raw value; empty for finished meetings and those saved before statuses existed.
+    public var statusRaw: String = ""
+    /// Why transcription failed — a fixed English string the UI translates.
+    public var statusDetail: String = ""
 
     public init() {}
 
@@ -37,6 +41,21 @@ public final class Conference {
 }
 
 extension Conference {
+    public enum Status: String, Sendable {
+        case finished = ""
+        /// Saved, transcription not finished yet. Left over at launch → it is picked up again.
+        case pending
+        /// Picked up again after a restart. Left over at launch → `interrupted`, so a recording that
+        /// crashes the app can't do it on every launch.
+        case resumed
+        case interrupted, failed, noSpeech, noAudio
+    }
+
+    public var status: Status {
+        get { Status(rawValue: statusRaw) ?? .finished }
+        set { statusRaw = newValue.rawValue }
+    }
+
     /// Absolute URL of the recording, resolved at read time from the relative file name.
     public var audioURL: URL? {
         guard !audioFileName.isEmpty,

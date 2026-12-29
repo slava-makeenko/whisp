@@ -113,9 +113,8 @@ struct CapsuleSegments<Value: Hashable>: View {
                                 Capsule().fill(Theme.cardBG).shadow(color: .black.opacity(0.11), radius: 1.5, y: 1)
                             }
                         }
-                        .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hover(12))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -147,28 +146,4 @@ private struct CardField: ViewModifier {
 
 extension View {
     func cardField(width: CGFloat) -> some View { modifier(CardField(width: width)) }
-}
-
-/// Capsule buttons: raised by default, accent-filled when prominent, round for a single icon.
-struct WhispButtonStyle: ButtonStyle {
-    enum Kind { case regular, prominent, icon }
-    let kind: Kind
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .fontWeight(kind == .prominent ? .semibold : .regular)
-            .foregroundStyle(kind == .prominent ? Theme.onAccent : Theme.primaryText)
-            .padding(.horizontal, kind == .icon ? 0 : 14)
-            .frame(minWidth: kind == .icon ? 28 : nil, minHeight: kind == .icon ? 28 : 26)
-            .background(kind == .prominent ? Theme.accent : Theme.controlBG, in: Capsule())
-            .overlay { if kind != .prominent { Capsule().strokeBorder(Theme.hairlineStrong) } }
-            .shadow(color: .black.opacity(0.11), radius: 1.5, y: 1)
-            .contentShape(Capsule())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
-    }
-}
-
-extension ButtonStyle where Self == WhispButtonStyle {
-    static func whisp(_ kind: WhispButtonStyle.Kind = .regular) -> Self { .init(kind: kind) }
 }

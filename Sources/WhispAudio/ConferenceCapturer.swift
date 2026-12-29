@@ -10,6 +10,27 @@ public enum ConferenceCaptureError: Error, Sendable {
     case deviceStartFailed(OSStatus)
 }
 
+/// Loudness of both sides for one IO cycle.
+public struct ConferenceLevels: Sendable, Equatable {
+    public let mic: Float
+    public let system: Float
+    public init(mic: Float, system: Float) { self.mic = mic; self.system = system }
+}
+
+/// What the meeting controller needs from a recorder (a seam for running it from a file in Debug).
+public protocol ConferenceCapturing: AnyObject {
+    /// One element per IO cycle. Lives as long as the capturer: consume it once and never cancel.
+    var levels: AsyncStream<ConferenceLevels> { get }
+    var maxMicLevel: Float { get }
+    var maxSystemLevel: Float { get }
+    var writeFailed: Bool { get }
+    func start(writingTo url: URL) throws
+    /// Reopens the audio devices and keeps writing to the same file.
+    func restart() throws
+    func setMuted(_ muted: Bool)
+    func stop()
+}
+
 /// Tracks the loudest level seen on each source during a recording — used after `stop()` to detect a
 /// missing capture permission (e.g. the system-audio side stayed silent the whole time). Mutated on
 /// the IO queue, read once the IOProc has stopped.
@@ -31,11 +52,10 @@ private final class LevelTracker: @unchecked Sendable {
 ///
 /// `@unchecked Sendable`: CoreAudio ids are configured before `start` returns and torn down in
 /// `stop`; the IO block touches only Sendable values. `start`/`stop` run from one context (the main actor).
-public final class ConferenceCapturer: @unchecked Sendable {
-    private let levelsStream: AsyncStream<Float>
-    private let levelsContinuation: AsyncStream<Float>.Continuation
-    /// RMS of the combined audio, for the recording indicator.
-    public var levels: AsyncStream<Float> { levelsStream }
+public final class ConferenceCapturer: ConferenceCapturing, @unchecked Sendable {
+    private let levelsStream: AsyncStream<ConferenceLevels>
+    private let levelsContinuation: AsyncStream<ConferenceLevels>.Continuation
+    public var levels: AsyncStream<ConferenceLevels> { levelsStream }
 
     private let levelTracker = LevelTracker()
     /// Peak level seen on each source this recording (valid after `stop()`), for permission hints.
@@ -56,9 +76,12 @@ public final class ConferenceCapturer: @unchecked Sendable {
     private let ioQueue = DispatchQueue(label: "com.slavamakeenko.whisp.conference.io", qos: .userInitiated)
 
     public private(set) var isRecording = false
+    /// True once the file can't be written any more; survives `stop()`.
+    public var writeFailed: Bool { writer?.didFail ?? lastWriteFailed }
+    private var lastWriteFailed = false
 
     public init() {
-        (levelsStream, levelsContinuation) = AsyncStream.makeStream(of: Float.self)
+        (levelsStream, levelsContinuation) = AsyncStream.makeStream(of: ConferenceLevels.self)
     }
 
     /// Builds the tap + aggregate, opens the IOProc, and starts recording to `url` (stereo AAC `.m4a`).
@@ -66,7 +89,33 @@ public final class ConferenceCapturer: @unchecked Sendable {
         guard !isRecording else { return }
         levelTracker.reset()
         muteLock.withLock { $0 = false }   // every recording starts with the mic live
+        lastWriteFailed = false
+        do {
+            try openDevices(writingTo: url)
+        } catch {
+            writer?.finish()   // or the next recording would continue in this abandoned file
+            writer = nil
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+        isRecording = true
+    }
 
+    /// Rebuilds the tap and the aggregate around the current input device — the way back after a
+    /// headset was unplugged or the Mac slept. The recording continues in the same file.
+    public func restart() throws {
+        guard isRecording, let writer else { return }
+        if let proc = ioProcID { AudioDeviceStop(aggregateID, proc) }
+        cleanup()
+        try openDevices(writingTo: writer.url)
+    }
+
+    /// Leaves nothing open when it throws: a leaked tap or aggregate would block the next recording.
+    private func openDevices(writingTo url: URL) throws {
+        do { try buildDevices(writingTo: url) } catch { cleanup(); throw error }
+    }
+
+    private func buildDevices(writingTo url: URL) throws {
         // 1. System-audio process tap over the whole global mix (excludes nothing).
         let tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
         tapDescription.isPrivate = true
@@ -89,12 +138,12 @@ public final class ConferenceCapturer: @unchecked Sendable {
             micUID: micUID)
         var agg = AudioObjectID(kAudioObjectUnknown)
         let aggStatus = AudioHardwareCreateAggregateDevice(description as CFDictionary, &agg)
-        guard aggStatus == noErr else { cleanup(); throw ConferenceCaptureError.aggregateCreationFailed(aggStatus) }
+        guard aggStatus == noErr else { throw ConferenceCaptureError.aggregateCreationFailed(aggStatus) }
         aggregateID = agg
 
         // 3. Stereo writer (L = mic, R = system) at the aggregate's nominal sample rate.
         let sampleRate = Self.nominalSampleRate(of: agg) ?? 48_000
-        let writer = try ConferenceRecordingWriter(url: url, sampleRate: sampleRate, channels: 2)
+        let writer = try self.writer ?? ConferenceRecordingWriter(url: url, sampleRate: sampleRate, channels: 2)
         self.writer = writer
 
         // 4. IO block: split input channels into mic (L) + system (R) → stereo writer + levels.
@@ -105,14 +154,13 @@ public final class ConferenceCapturer: @unchecked Sendable {
         let ioStatus = AudioDeviceCreateIOProcIDWithBlock(&proc, agg, ioQueue) { _, inInputData, _, _, _ in
             let muted = muteLock.withLock { $0 }
             Self.splitAndWrite(inInputData, micChannels: micChannels, muted: muted,
-                               writer: writer, levels: levelsCont, tracker: tracker)
+                               writer: writer, sampleRate: sampleRate, levels: levelsCont, tracker: tracker)
         }
-        guard ioStatus == noErr, let proc else { cleanup(); throw ConferenceCaptureError.ioProcCreationFailed(ioStatus) }
+        guard ioStatus == noErr, let proc else { throw ConferenceCaptureError.ioProcCreationFailed(ioStatus) }
         ioProcID = proc
 
         let startStatus = AudioDeviceStart(agg, proc)
-        guard startStatus == noErr else { cleanup(); throw ConferenceCaptureError.deviceStartFailed(startStatus) }
-        isRecording = true
+        guard startStatus == noErr else { throw ConferenceCaptureError.deviceStartFailed(startStatus) }
     }
 
     /// `stacked` controls aggregate output fan-out and must stay disabled for this input capture.
@@ -147,6 +195,7 @@ public final class ConferenceCapturer: @unchecked Sendable {
         if let proc = ioProcID { AudioDeviceStop(aggregateID, proc) }
         cleanup()
         writer?.finish()
+        lastWriteFailed = writer?.didFail ?? false
         writer = nil
     }
 
@@ -174,7 +223,8 @@ public final class ConferenceCapturer: @unchecked Sendable {
                                       micChannels: Int,
                                       muted: Bool,
                                       writer: ConferenceRecordingWriter,
-                                      levels: AsyncStream<Float>.Continuation,
+                                      sampleRate: Double,
+                                      levels: AsyncStream<ConferenceLevels>.Continuation,
                                       tracker: LevelTracker) {
         let abl = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
         guard abl.count > 0 else { return }
@@ -212,12 +262,12 @@ public final class ConferenceCapturer: @unchecked Sendable {
         // Live mute: drop the user's own voice while keeping the system/other side on the recording.
         if muted { for i in 0..<frameCount { mic[i] = 0 } }
 
-        writer.append([mic, system], frames: frameCount)
+        writer.append([mic, system], frames: frameCount, sampleRate: sampleRate)
 
         let micRMS = rms(mic), systemRMS = rms(system)
         if micRMS > tracker.maxMic { tracker.maxMic = micRMS }
         if systemRMS > tracker.maxSystem { tracker.maxSystem = systemRMS }
-        levels.yield(max(micRMS, systemRMS))
+        levels.yield(ConferenceLevels(mic: micRMS, system: systemRMS))
     }
 
     private static func rms(_ samples: [Float]) -> Float {

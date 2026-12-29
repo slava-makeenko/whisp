@@ -26,6 +26,9 @@ struct RootView: View {
 
     @Binding var selection: Section?
     @Environment(DictationController.self) private var controller
+    @Environment(AppRuntime.self) private var runtime
+    @Environment(ConferenceController.self) private var conference
+    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var updater: UpdaterController
     @AppStorage(ThemePalette.storageKey) private var themePalette = ThemePalette.default.rawValue
     @AppStorage("colorScheme") private var colorSchemeRaw = "system"
@@ -48,40 +51,32 @@ struct RootView: View {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.windowBG)
-                .navigationTitle(LocalizedStringKey(selectedSection.title))
+                .navigationTitle(L10n.key(selectedSection.title))
+                .toastOverlay()
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button(action: controller.toggle) {
-                    Label(LocalizedStringKey(controller.state == .recording ? "Stop" : "Dictate"),
-                          systemImage: controller.state == .recording ? "stop.fill" : "mic.fill")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Theme.onAccent)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Theme.accent, in: Capsule())
+                    Label(LocalizedStringKey(dictateTitle), systemImage: controller.state.isCapturing ? "stop.fill" : "mic.fill")
                 }
                 .labelStyle(.titleAndIcon)
-                .buttonStyle(.plain)
+                .buttonStyle(.whisp(.prominent))
+                .disabled(controller.state.isProcessing)
             }
+            .sharedBackgroundVisibility(.hidden)   // the button draws its own capsule
         }
         .tint(Theme.accent)
         .preferredColorScheme(preferredScheme)
         .id(themePalette)
-        .onReceive(NotificationCenter.default.publisher(for: .whispOpenSettings)) { _ in
-            selection = .settings
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .whispOpenHistory)) { _ in
-            selection = .history
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .whispOpenPowerMode)) { _ in
-            selection = .powerMode
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .whispOpenFiles)) { _ in
-            selection = .files
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .whispOpenConference)) { _ in
-            selection = .conference
+        .onAppear { runtime.openMainWindow = { openWindow(id: "main") } }
+    }
+
+    private var dictateTitle: String {
+        switch controller.state {
+        case .preparing:                             "Preparing…"
+        case .recording:                             "Stop"
+        case .transcribing, .formatting, .injecting: "Transcribing…"
+        case .idle, .error:                          "Dictate"
         }
     }
 
@@ -137,7 +132,7 @@ struct RootView: View {
             .background(Theme.accent.opacity(selected ? 0.22 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hover())
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .padding(.horizontal, 8)
     }
@@ -154,9 +149,14 @@ struct RootView: View {
                     .symbolRenderingMode(.monochrome)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .trailing) {
+                if section == .conference, conference.isRecording {
+                    Circle().fill(Theme.danger).frame(width: 7, height: 7).accessibilityLabel("Recording…")
+                }
+            }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hover(outset: 5))
         .listItemTint(Theme.accent)
         .accessibilityAddTraits(selectedSection == section ? [.isSelected] : [])
         .listRowBackground(
@@ -213,13 +213,8 @@ private struct UpdateSidebarCard: View {
 
                 if let actionTitle = status.actionTitle {
                     Button(actionTitle, action: install)
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(Theme.onAccent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity)
-                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .buttonStyle(.plain)
+                        .font(.callout)
+                        .buttonStyle(.whisp(.prominent))
                 }
             }
             .padding(10)

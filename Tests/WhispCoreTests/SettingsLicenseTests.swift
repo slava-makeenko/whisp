@@ -19,6 +19,13 @@ import WhispASR
         #expect(!json.contains("license"))
     }
 
+    @Test func preferencesKeepTheirTypesAndOldBackupsStillOpen() throws {
+        let backup = SettingsBackup(preferences: ["hotkeyKeyCode": .int(1), "trimSilence": .bool(true), "hotkeyMode": .string("1")])
+        #expect(try SettingsBackup.from(backup.exportJSON()).preferences == backup.preferences)
+        let old = #"{"profiles":[],"hotkeyModifiers":0,"enhancementEnabled":true,"defaultPrompt":"p"}"#
+        #expect(try SettingsBackup.from(Data(old.utf8)).preferences == nil)
+    }
+
     @Test func trialCountsDownThenExpires() {
         let start = Date(timeIntervalSince1970: 1_000_000)
         let day5 = Calendar.current.date(byAdding: .day, value: 5, to: start)!

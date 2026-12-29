@@ -20,7 +20,7 @@ struct HelpView: View {
                             "Press \(hotkeyString(hotkeyKeyCode, hotkeyModifiers)) to start, again to stop. whisp types the text into the focused app — grant Accessibility on first use so it can insert (otherwise it copies to the clipboard).")
                     Divider().overlay(Theme.hairline)
                     helpRow("Record a meeting",
-                            "Press \(hotkeyString(conferenceHotkeyKeyCode, conferenceHotkeyModifiers)) to start / stop Conference Mode — it captures your mic and the system audio. The recording and its transcript appear in the Conference tab.")
+                            "Press \(hotkeyString(conferenceHotkeyKeyCode, conferenceHotkeyModifiers)) to start or stop recording a meeting — whisp captures your mic and the system audio. The recording and its transcript appear in Meetings.")
                     Divider().overlay(Theme.hairline)
                     helpRow("Find your text & tweak settings",
                             "Recent dictations show on Home; everything lives in History (searchable, exportable). Change hotkeys, languages, and the microphone in Settings.")
@@ -35,7 +35,7 @@ struct HelpView: View {
                     step(1, "Create a free key at [console.groq.com/keys](https://console.groq.com/keys).")
                     step(2, "Open **Settings → AI** and choose **Groq** as the Cloud provider.")
                     step(3, "Paste the key into the **API key** field and press **Test** — a green check means it works.")
-                    step(4, "On **Home**, switch the **Enhancement** card to **Cloud**. Flip back to Local anytime.")
+                    step(4, "In the same tab, switch **Enhancement** to **Cloud**. Flip back to Local anytime.")
                 }
 
                 CardSection("Resources") {
@@ -89,7 +89,7 @@ struct HelpView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hover(8, outset: 6))
     }
 
     // MARK: - Hotkey formatting

@@ -4,7 +4,8 @@ import CoreAudio
 
 public enum CaptureError: Error, Sendable {
     case formatUnavailable
-    case deviceSelectionFailed(OSStatus)
+    /// macOS denies the microphone; without this check capture "works" but delivers pure silence.
+    case permissionDenied
 }
 
 /// `AVAudioEngine`-backed microphone capture. The engine and its nodes are confined to
@@ -27,15 +28,15 @@ public actor AVAudioEngineCapturer: AudioCapturer {
 
     public func start(_ config: CaptureConfig) async throws -> AudioStream {
         await stop()
+        guard await Self.microphoneAllowed() else { throw CaptureError.permissionDenied }
         let engine = AVAudioEngine()
         let input = engine.inputNode
-        if let deviceID = AudioInputSelection.selectedDeviceID() {
-            guard let au = input.audioUnit else { throw CaptureError.formatUnavailable }
+        if let deviceID = AudioInputSelection.selectedDeviceID(), let au = input.audioUnit {
             var id = deviceID
-            let status = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice,
-                                               kAudioUnitScope_Global, 0, &id,
-                                               UInt32(MemoryLayout<AudioDeviceID>.size))
-            guard status == noErr else { throw CaptureError.deviceSelectionFailed(status) }
+            // If the chosen device refuses, the engine stays on the system default input.
+            AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice,
+                                 kAudioUnitScope_Global, 0, &id,
+                                 UInt32(MemoryLayout<AudioDeviceID>.size))
         }
 
         let inputFormat = input.outputFormat(forBus: 0)
@@ -71,6 +72,15 @@ public actor AVAudioEngineCapturer: AudioCapturer {
         }
         self.engine = engine
         return stream
+    }
+
+    /// Asks once when undecided; afterwards just reports the current choice.
+    public static func microphoneAllowed() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:    true
+        case .notDetermined: await AVCaptureDevice.requestAccess(for: .audio)
+        default:             false
+        }
     }
 
     public func stop() async {

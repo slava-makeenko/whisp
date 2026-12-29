@@ -2,124 +2,348 @@ import Foundation
 import AppKit
 import SwiftData
 import Observation
+import WhispASR
 import WhispAudio
 import WhispCore
 
-/// Drives Conference Mode: records the mic + system-audio mix, shows a notch indicator while
-/// recording, and on stop persists a `Conference` and transcribes the recording in the background.
-/// Separate from `DictationController` — long-form, dual-source, no live injection and **no media
-/// ducking/VAD** (the meeting must keep playing for the tap to capture it).
+/// Drives Conference Mode: records the mic + system audio and, on stop, saves a `Conference` and
+/// queues it for transcription. The two are independent — a new meeting can be recorded while earlier
+/// ones are still being transcribed. Separate from `DictationController`: long-form, dual-source, no
+/// live injection and **no media ducking/VAD** (the meeting must keep playing for the tap to capture it).
 @MainActor
 @Observable
 final class ConferenceController {
-    enum State: Equatable { case idle, recording, transcribing }
+    /// Where a saved meeting is in the transcription queue.
+    enum Activity: Equatable { case waiting, preparing, transcribing(Double) }
 
-    private(set) var state: State = .idle
-    private(set) var level: Float = 0
+    private(set) var isRecording = false
     private(set) var recordingStartedAt: Date?
     /// Live "mute me" during a recording — your voice is dropped, the other side keeps recording.
     private(set) var micMuted = false
+    private(set) var levels = ConferenceLevels(mic: 0, system: 0)
+    /// What is wrong with the recording right now, while it can still be fixed.
+    private(set) var problem: MeetingMonitor.Problem?
+    private(set) var activities: [UUID: Activity] = [:]
+    /// The meeting being worked on, for the notch.
+    var currentActivity: Activity? { activities.values.first { $0 != .waiting } }
 
-    @ObservationIgnored var modelContainer: ModelContainer?
-    @ObservationIgnored private let capturer = ConferenceCapturer()
-    @ObservationIgnored private var levelsTask: Task<Void, Never>?
+    @ObservationIgnored private let container: ModelContainer
+    @ObservationIgnored private let capturer: any ConferenceCapturing
+    @ObservationIgnored private let microphoneAllowed: @MainActor () async -> Bool
+    @ObservationIgnored private let correct: @Sendable (String) async -> String
+
+    @ObservationIgnored private var starting = false
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
     @ObservationIgnored private var recordingID = UUID()
     @ObservationIgnored private var sourceApp: NSRunningApplication?
+    @ObservationIgnored private var monitor = MeetingMonitor(startedAt: .now)
+    @ObservationIgnored private var watch: Task<Void, Never>?
+    @ObservationIgnored private var lastRestart = Date.distantPast
+    @ObservationIgnored private var missedOtherSide = false
+    @ObservationIgnored private var peak = ConferenceLevels(mic: 0, system: 0)
+    @ObservationIgnored private var lastLevelUpdate = Date.distantPast
+
+    @ObservationIgnored private var queue: [UUID] = []
+    @ObservationIgnored private var resumed = Set<UUID>()
+    @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var job: Task<ConferenceTranscriber.Result, Error>?
+
+    init(container: ModelContainer, capturer: any ConferenceCapturing = ConferenceCapturer(),
+         microphoneAllowed: @escaping @MainActor () async -> Bool = { await AVAudioEngineCapturer.microphoneAllowed() },
+         correct: @escaping @Sendable (String) async -> String) {
+        self.container = container
+        self.capturer = capturer
+        self.microphoneAllowed = microphoneAllowed
+        self.correct = correct
+        // One reader for the capturer's whole life: cancelling it would end the stream for good.
+        let stream = capturer.levels
+        Task { [weak self] in for await value in stream { self?.received(value) } }
+    }
+
+    // MARK: - Recording
 
     func toggle() {
-        switch state {
-        case .idle:        start()
-        case .recording:   stop()
-        case .transcribing: break   // ignore while a recording is still finishing
-        }
+        if isRecording { stop() } else { Task { await start() } }
     }
 
     /// Mute/unmute your own microphone mid-recording. No-op unless a recording is in progress.
     func toggleMute() {
-        guard state == .recording else { return }
+        guard isRecording else { return }
         micMuted.toggle()
         capturer.setMuted(micMuted)
     }
 
-    private func start() {
-        guard state == .idle, let dir = try? AppConstants.conferenceRecordingsDirectory() else { return }
+    private func start() async {
+        guard !isRecording, !starting else { return }
+        starting = true
+        defer { starting = false }
+        sourceApp = NSWorkspace.shared.frontmostApplication
+        guard await microphoneAllowed() else {
+            Feedback.shared.announce(L10n.key(DictationController.friendlyError(CaptureError.permissionDenied)))
+            return
+        }
         let id = UUID()
         do {
-            try capturer.start(writingTo: dir.appendingPathComponent("\(id.uuidString).m4a"))
+            let directory = try AppConstants.conferenceRecordingsDirectory()
+            try capturer.start(writingTo: directory.appendingPathComponent("\(id.uuidString).m4a"))
         } catch {
-            NSLog("[Conference] start failed: \(error)")
+            Log.asr.error("meeting recording failed to start: \(String(describing: error), privacy: .public)")
+            let reason: String = if case ConferenceCaptureError.tapCreationFailed = error {
+                L10n.text("Couldn't record the Mac's sound. Allow whisp in System Settings → Privacy & Security → Screen & System Audio Recording.")
+            } else {
+                L10n.text("Couldn't start recording the meeting. Check the microphone in Settings → Audio and try again.")
+            }
+            Feedback.shared.announce(reason)
             return
         }
         recordingID = id
         recordingStartedAt = .now
-        sourceApp = NSWorkspace.shared.frontmostApplication
         micMuted = false
-        state = .recording
+        problem = nil
+        missedOtherSide = false
+        monitor = MeetingMonitor(startedAt: .now)
+        isRecording = true
         // Keep capture alive while another app is focused (App Nap would throttle the IO proc).
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .latencyCritical], reason: "whisp conference recording")
-        levelsTask = Task { @MainActor [weak self, capturer] in
-            for await value in capturer.levels { self?.level = value }
+        watch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                self?.checkRecording()
+            }
         }
     }
 
-    private func stop() {
-        guard state == .recording, let started = recordingStartedAt else { return }
-        capturer.stop()
-        levelsTask?.cancel(); levelsTask = nil
-        level = 0
-        micMuted = false
-        if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
-        recordingStartedAt = nil
-        state = .transcribing
+    /// Levels arrive about a hundred times a second; views get the peak ten times a second.
+    private func received(_ value: ConferenceLevels) {
+        guard isRecording else { return }
+        let now = Date.now
+        monitor.received(value, at: now)
+        peak = ConferenceLevels(mic: max(peak.mic, value.mic), system: max(peak.system, value.system))
+        guard now.timeIntervalSince(lastLevelUpdate) >= 0.1 else { return }
+        lastLevelUpdate = now
+        levels = peak
+        peak = ConferenceLevels(mic: 0, system: 0)
+    }
 
-        let durationMs = Int(Date.now.timeIntervalSince(started) * 1000)
-        let fileName = "\(recordingID.uuidString).m4a"
-        let appName = (sourceApp?.bundleIdentifier == AppConstants.bundleIdentifier
-                       ? nil : sourceApp?.localizedName) ?? "Conference"
-        let title = "\(appName) · \(Self.dateFormatter.string(from: started))"
-
-        guard let container = modelContainer else { state = .idle; return }
-        let conference = Conference(title: title, audioFileName: fileName, createdAt: started,
-                                    durationMs: durationMs, sourceAppBundleID: sourceApp?.bundleIdentifier)
-        container.mainContext.insert(conference)
-        try? container.mainContext.save()
-
-        let url = (try? AppConstants.conferenceRecordingsDirectory())?.appendingPathComponent(fileName)
-        let micSilent = capturer.maxMicLevel <= Self.silenceThreshold
-        let systemSilent = capturer.maxSystemLevel <= Self.silenceThreshold
-        Task { @MainActor in
-            if micSilent && systemSilent {
-                // Nothing captured at all — almost always a missing capture permission.
-                conference.transcript = Self.noAudioHint
-            } else if let url {
-                // Diarized, window-by-window transcription (Я = mic, Собеседник = system audio).
-                for await partial in ConferenceTranscriber.stream(url) {
-                    conference.transcript = partial
-                    conference.wordCount = partial.split(whereSeparator: \.isWhitespace).count
-                    try? container.mainContext.save()
-                }
-                // Mic worked but the system side stayed silent → the tap permission is the usual cause.
-                if systemSilent {
-                    conference.transcript = Self.noSystemAudioHint + "\n\n" + conference.transcript
-                }
-            }
-            try? container.mainContext.save()
-            state = .idle
+    private func checkRecording() {
+        guard isRecording else { return }
+        if capturer.writeFailed {   // nothing more reaches the disk: keep what there is and say so
+            stop()
+            Feedback.shared.announce(L10n.text("Recording stopped: the file can't be written. Check free disk space."))
+            return
         }
+        let found = monitor.check(at: .now, muted: micMuted, otherAppsPlaying: SystemAudioActivity.otherAppsArePlaying())
+        if found == .stalled, Date.now.timeIntervalSince(lastRestart) > 8 {   // give a reopened device time to start
+            lastRestart = .now
+            do { try capturer.restart() }
+            catch { Log.asr.error("meeting recording failed to restart: \(String(describing: error), privacy: .public)") }
+        }
+        if found == .otherSideSilent { missedOtherSide = true }
+        guard found != problem else { return }
+        problem = found
+        if let found { Feedback.shared.announce(L10n.key(found.message)) }
+    }
+
+    private func stop() {
+        guard isRecording, let started = recordingStartedAt else { return }
+        watch?.cancel(); watch = nil
+        capturer.stop()
+        isRecording = false
+        levels = ConferenceLevels(mic: 0, system: 0)
+        micMuted = false
+        problem = nil
+        recordingStartedAt = nil
+        if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
+
+        let appName = (sourceApp?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : sourceApp?.localizedName)
+            ?? L10n.text("Meeting")
+        let date = started.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.locale))
+        let meeting = Conference(title: "\(appName) · \(date)", audioFileName: "\(recordingID.uuidString).m4a",
+                                 createdAt: started, durationMs: Int(Date.now.timeIntervalSince(started) * 1000),
+                                 sourceAppBundleID: sourceApp?.bundleIdentifier)
+        let nothingCaptured = capturer.maxMicLevel <= Self.silenceThreshold && capturer.maxSystemLevel <= Self.silenceThreshold
+        meeting.status = nothingCaptured ? .noAudio : .pending
+        var notes: [String] = []
+        if missedOtherSide, capturer.maxSystemLevel <= Self.silenceThreshold { notes.append(Self.onlyMicrophoneNote) }
+        if capturer.writeFailed { notes.append(Self.cutShortNote) }
+        meeting.statusDetail = notes.joined(separator: "\n")
+        container.mainContext.insert(meeting)
+        save()
+        if nothingCaptured { Feedback.shared.announce(L10n.text("The meeting was recorded without any sound.")) }
+        else { enqueue(meeting.id) }
     }
 
     /// Below this peak RMS a source is treated as silent (no audio captured).
     private static let silenceThreshold: Float = 0.0008
-    private static let noAudioHint =
-        "⚠️ No audio reached Conference Mode. Check that Microphone and System Audio Recording are "
-        + "enabled for whisp in System Settings → Privacy & Security, then restart whisp and record again."
-    private static let noSystemAudioHint =
-        "⚠️ Only your microphone was captured — the system audio was silent. Grant Audio Recording "
-        + "permission (System Settings → Privacy & Security) so the other side is recorded too."
+    // Stored in `statusDetail`, one per line, and translated when shown.
+    static let onlyMicrophoneNote = "The other side wasn't recorded, only your microphone. Allow whisp in System Settings → Privacy & Security → Screen & System Audio Recording."
+    static let cutShortNote = "The end of the recording is missing: the file couldn't be written."
+    static let skippedNote = "Some fragments couldn't be recognized and are missing from the text."
+    static let speakersNote = "Participants couldn't be told apart, so the other side is shown as one speaker."
 
-    private static let dateFormatter: DateFormatter = {
-        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short; return f
-    }()
+    // MARK: - Transcription
+
+    /// Also the "Transcribe again" command: an existing transcript stays until the new one is ready.
+    func transcribe(_ meeting: Conference) {
+        guard activities[meeting.id] == nil else { return }
+        if meeting.transcript.isEmpty { meeting.status = .pending }
+        meeting.statusDetail = meeting.statusDetail.split(separator: "\n").map(String.init)
+            .filter { $0 == Self.onlyMicrophoneNote || $0 == Self.cutShortNote }.joined(separator: "\n")
+        save()
+        enqueue(meeting.id)
+    }
+
+    /// Call before deleting a meeting.
+    func cancelTranscription(of id: UUID) {
+        queue.removeAll { $0 == id }
+        if activities[id] != nil, activities[id] != .waiting { job?.cancel() }
+        activities[id] = nil
+    }
+
+    /// Meetings whose transcription a quit or a crash interrupted.
+    func resumeUnfinished() {
+        let pending = Conference.Status.pending.rawValue, resumedRaw = Conference.Status.resumed.rawValue
+        let unfinished = (try? container.mainContext.fetch(FetchDescriptor<Conference>(
+            predicate: #Predicate { $0.statusRaw == pending || $0.statusRaw == resumedRaw },
+            sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        for meeting in unfinished {
+            // The previous attempt didn't survive: don't let one recording crash every launch.
+            if meeting.status == .resumed { meeting.status = .interrupted; continue }
+            resumed.insert(meeting.id)
+            enqueue(meeting.id)
+        }
+        save()
+    }
+
+    func prepareForTermination() {
+        stop()
+        for id in activities.keys {
+            if let meeting = meeting(id), meeting.status == .resumed { meeting.status = .pending }   // a clean quit isn't a crash
+        }
+        save()
+    }
+
+    private func enqueue(_ id: UUID) {
+        queue.append(id)
+        activities[id] = .waiting
+        guard worker == nil else { return }
+        worker = Task { [weak self] in
+            while let self, !self.queue.isEmpty { await self.process(self.queue.removeFirst()) }
+            self?.worker = nil
+        }
+    }
+
+    /// The model object can be deleted while transcription runs, so it is looked up again every time.
+    private func meeting(_ id: UUID) -> Conference? {
+        try? container.mainContext.fetch(FetchDescriptor<Conference>(predicate: #Predicate { $0.id == id })).first
+    }
+
+    private func process(_ id: UUID) async {
+        defer { activities[id] = nil }
+        guard let meeting = meeting(id), let url = meeting.audioURL else { return }
+        activities[id] = .preparing
+        let replacing = !meeting.transcript.isEmpty && meeting.status == .finished
+        if resumed.remove(id) != nil { meeting.status = .resumed; save() }
+
+        let mode = ConferenceMode(rawValue: UserDefaults.standard.string(forKey: "conferenceMode") ?? "") ?? .duo
+        let transcriber = ConferenceTranscriber(router: TranscriptionBackends.makeRouter(),
+                                                options: RuntimeSettings.stored.transcriptionOptions, correct: correct)
+        let task = Task.detached(priority: .userInitiated) {
+            try await transcriber.transcribe(url, mode: mode) { [weak self] update in
+                await self?.show(update, for: id, partialText: !replacing)
+            }
+        }
+        job = task
+        let outcome = await task.result
+        job = nil
+
+        guard let meeting = self.meeting(id), activities[id] != nil else { return }   // deleted meanwhile
+        switch outcome {
+        case .success(let result):
+            if result.text.isEmpty, replacing {
+                Feedback.shared.toast(L10n.text("No speech was found. The previous transcript is kept."), .warning)
+                return
+            }
+            setTranscript(result.text, of: meeting)
+            meeting.status = result.text.isEmpty ? .noSpeech : .finished
+            if result.skippedFragments > 0 { addNote(Self.skippedNote, to: meeting) }
+            if result.speakersNotSeparated { addNote(Self.speakersNote, to: meeting) }
+        case .failure(let error):
+            Log.asr.error("meeting transcription failed: \(String(describing: error), privacy: .public)")
+            let reason = Self.reason(error)
+            if replacing {
+                Feedback.shared.toast("\(L10n.key(reason)) \(L10n.text("The previous transcript is kept."))", .warning)
+                return
+            }
+            meeting.status = .failed
+            addNote(reason, to: meeting)
+        }
+        save()
+    }
+
+    private func show(_ update: ConferenceTranscriber.Update, for id: UUID, partialText: Bool) {
+        guard activities[id] != nil, let meeting = meeting(id) else { return }
+        activities[id] = .transcribing(update.progress)
+        if partialText { setTranscript(update.text, of: meeting) }
+    }
+
+    private func setTranscript(_ text: String, of meeting: Conference) {
+        guard meeting.transcript != text else { return }
+        meeting.transcript = text
+        meeting.wordCount = text.split(whereSeparator: \.isWhitespace).count
+    }
+
+    private func addNote(_ note: String, to meeting: Conference) {
+        meeting.statusDetail += (meeting.statusDetail.isEmpty ? "" : "\n") + note
+    }
+
+    private static func reason(_ error: Error) -> String {
+        switch error {
+        case ConferenceTranscriptionError.unreadableRecording:
+            "The recording can't be opened. The file is missing or damaged."
+        case ConferenceTranscriptionError.recognitionFailed:
+            "Speech recognition failed. Please try again."
+        default:
+            DictationController.friendlyError(error)
+        }
+    }
+
+    private func save() {
+        do { try container.mainContext.save() }
+        catch {
+            Log.asr.error("saving a meeting failed: \(String(describing: error), privacy: .public)")
+            Feedback.shared.announce(L10n.text("Couldn't save the meeting. Check free disk space."))
+        }
+    }
+}
+
+extension MeetingMonitor.Problem {
+    /// English key for the UI to translate.
+    var message: String {
+        switch self {
+        case .stalled:         "No sound is coming in. Reconnecting to the microphone…"
+        case .otherSideSilent: "The other side isn't being recorded. Allow whisp in System Settings → Privacy & Security → Screen & System Audio Recording."
+        case .micSilent:       "Your microphone is silent. Check the input device in Settings → Audio."
+        }
+    }
+}
+
+extension ConferenceMode {
+    var title: String {
+        switch self {
+        case .mono:     "Mono"
+        case .duo:      "Duo (Me / Participant)"
+        case .speakers: "Speakers (multiple participants)"
+        }
+    }
+    /// Shown under each option — what it does + the meeting length it's suited to.
+    var hint: String {
+        switch self {
+        case .mono:     "One combined transcript, no speaker split. Works for meetings of any length."
+        case .duo:      "Splits you vs the remote side by audio channel. Best for 1-on-1, up to ~1 hour."
+        case .speakers: "Detects individual participants (Participant 1, 2…) on the remote side. Best for meetings up to ~20–30 min — diarization needs time and memory."
+        }
+    }
 }

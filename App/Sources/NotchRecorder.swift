@@ -13,9 +13,9 @@ final class NotchRecorderController {
     private var buttonFrames: [NotchMeetingControl: CGRect] = [:]
     private var meetingRecording = false
     private let panelW: CGFloat = 340
-    private let panelH: CGFloat = 76
+    private let panelH: CGFloat = 130   // pill + a caption of a few lines; clicks pass through
 
-    func attach(dictation: DictationController, conference: ConferenceController) {
+    func attach(dictation: DictationController, conference: ConferenceController, files: FileQueueModel) {
         guard panel == nil else { return }
         let panel = NotchPanel(
             contentRect: NSRect(x: 0, y: 0, width: panelW, height: panelH),
@@ -33,8 +33,8 @@ final class NotchRecorderController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
         let host = NotchHostingView(rootView: NotchPillView(
-            dictation: dictation, conference: conference,
-            meetingRecording: conference.state == .recording,
+            dictation: dictation, conference: conference, files: files,
+            meetingRecording: conference.isRecording,
             updateButtonFrames: { [weak self] frames in
                 self?.buttonFrames = frames
                 self?.positionButtonPanels()
@@ -97,7 +97,7 @@ final class NotchRecorderController {
     /// or on dictation's state. Update the detached hosts explicitly for recording/mute changes.
     private func observeConferenceState(_ conference: ConferenceController) {
         withObservationTracking {
-            _ = conference.state
+            _ = conference.isRecording
             _ = conference.micMuted
         } onChange: { [weak self, weak conference] in
             Task { @MainActor in
@@ -105,7 +105,7 @@ final class NotchRecorderController {
                 self.observeConferenceState(conference)
             }
         }
-        meetingRecording = conference.state == .recording
+        meetingRecording = conference.isRecording
         pillHost?.rootView.meetingRecording = meetingRecording
         if !meetingRecording { buttonFrames = [:] }
         for buttonPanel in buttonPanels.values {
@@ -158,10 +158,11 @@ private struct NotchButtonFrames: PreferenceKey {
 struct NotchPillView: View {
     let dictation: DictationController
     let conference: ConferenceController
+    let files: FileQueueModel
     var meetingRecording: Bool
     fileprivate let updateButtonFrames: ([NotchMeetingControl: CGRect]) -> Void
 
-    private enum Mode: Hashable { case idle, preparing, dictation, meeting, transcribing, inserted }
+    private enum Mode: Hashable { case idle, dictation, meeting, working, inserted }
 
     @AppStorage(ThemePalette.storageKey) private var themePalette = ThemePalette.default.rawValue   // re-render on palette change
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -171,6 +172,9 @@ struct NotchPillView: View {
     @State private var elapsed = "0:00"
     @State private var meetingElapsed = "0:00"
     @State private var liveText = ""
+    @State private var working = ""
+    @State private var lastState = DictationController.State.idle
+    private let feedback = Feedback.shared
     @State private var now = Date()
     @State private var lastInsertionCount = 0
     @State private var insertedUntil: Date?
@@ -189,7 +193,17 @@ struct NotchPillView: View {
             // Button windows use layout bounds, so keep meeting layout changes instantaneous.
             .animation(reduceMotion || meetingRecording ? nil : .spring(duration: 0.35), value: mode)
 
-            if mode == .dictation, !liveText.isEmpty {
+            if let message = feedback.announcement {
+                Label(message.text, systemImage: message.kind == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.white, message.kind == .success ? Theme.accent : .yellow)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.black, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .frame(maxWidth: 330)
+                    .transition(.opacity)
+            } else if mode == .dictation, !liveText.isEmpty {
                 Text(verbatim: liveText)
                     .font(.caption)
                     .lineLimit(1)
@@ -214,7 +228,7 @@ struct NotchPillView: View {
         if meetingRecording {
             HStack(spacing: 12) {
                 if mode != .meeting && mode != .idle {
-                    dictationContent.frame(width: 132)
+                    dictationContent.frame(width: 140)
                 }
                 meetingContent
                     .frame(width: 176, alignment: .trailing)
@@ -237,11 +251,6 @@ struct NotchPillView: View {
         case .idle:
             Circle().fill(Theme.accent).frame(width: 5, height: 5)
                 .accessibilityLabel("Ready when you are")
-        case .preparing:
-            HStack(spacing: 8) {
-                spinner
-                Text("Preparing…").font(.callout)
-            }
         case .dictation:
             HStack(spacing: 10) {
                 if reduceMotion {
@@ -255,10 +264,10 @@ struct NotchPillView: View {
             }
         case .meeting:
             EmptyView()   // rendered independently of dictation in meetingContent
-        case .transcribing:
+        case .working:
             HStack(spacing: 8) {
                 spinner
-                Text("Transcribing").font(.callout)
+                Text(verbatim: working).font(.callout.monospacedDigit()).lineLimit(1)
             }
         case .inserted:
             Image(systemName: "checkmark")
@@ -270,8 +279,13 @@ struct NotchPillView: View {
 
     private var meetingContent: some View {
         HStack(spacing: 10) {
-            Circle().fill(Theme.danger).frame(width: 6, height: 6)
-                .accessibilityLabel("Recording…")
+            if conference.problem == nil {
+                Circle().fill(Theme.danger).frame(width: 6, height: 6)
+                    .accessibilityLabel("Recording…")
+            } else {
+                Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.yellow)
+                    .accessibilityLabel("Something is wrong with the recording")
+            }
             timer(meetingElapsed)
                 .frame(minWidth: 44)
             // Reserve space only. The corresponding panels draw and handle the buttons.
@@ -301,13 +315,36 @@ struct NotchPillView: View {
         }
     }
 
+    /// What whisp is busy with: the dictation in progress first, then meetings, then files.
+    private func workText(_ state: DictationController.State) -> String? {
+        switch state {
+        case .preparing:
+            return dictation.engineStatus == .loading ? L10n.text("Loading model…") : L10n.text("Preparing…")
+        case .transcribing: return L10n.text("Transcribing")
+        case .formatting:   return L10n.text("Formatting")
+        case .injecting:    return L10n.text("Inserting…")
+        case .idle, .recording, .error: break
+        }
+        switch conference.currentActivity {
+        case .transcribing(let progress): return L10n.text("Meeting · \(Int(progress * 100))%")
+        case .preparing, .waiting:        return L10n.text("Meeting · loading…")
+        case nil: break
+        }
+        guard let job = files.running, case .running(let progress) = job.state else { return nil }
+        return switch job.stage {
+        case .transcribing: L10n.text("File · \(Int(progress * 100))%")
+        case .formatting:   L10n.text("File · formatting…")
+        default:            L10n.text("File · loading…")
+        }
+    }
+
     private var pillWidth: CGFloat {
         if meetingRecording {
             return mode == .meeting || mode == .idle ? 196 : 340
         }
         switch mode {
         case .idle: return 46
-        case .preparing, .transcribing: return 168
+        case .working: return 196
         case .dictation: return 154
         case .meeting: return 196
         case .inserted: return 46
@@ -327,17 +364,19 @@ struct NotchPillView: View {
             lastInsertionCount = dictation.successfulInsertionCount
         }
 
-        let next: Mode
-        switch state {
-        case .preparing: next = .preparing
-        case .recording: next = .dictation
-        case .transcribing, .injecting: next = .transcribing
-        default:
-            if let until = insertedUntil, t < until { next = .inserted }
-            else if meetingRecording { next = .meeting }
-            else if conference.state == .transcribing { next = .transcribing }
-            else { next = .idle }
+        if state != lastState {
+            lastState = state
+            if case .error(let reason) = state { feedback.announce(L10n.key(reason)) }
         }
+
+        let next: Mode
+        let work = workText(state)
+        if state == .recording { next = .dictation }
+        else if state != .idle, let work { next = .working; working = work }
+        else if let until = insertedUntil, t < until { next = .inserted }
+        else if meetingRecording { next = .meeting }
+        else if let work { next = .working; if working != work { working = work } }
+        else { next = .idle }
         if next != mode { mode = next }
         if meetingRecording {
             let seconds = max(0, Int(t.timeIntervalSince(conference.recordingStartedAt ?? t)))
@@ -366,6 +405,7 @@ private struct NotchMeetingButton: View {
     let conference: ConferenceController
     let control: NotchMeetingControl
     var muted: Bool
+    @State private var hovering = false
 
     private var label: Text {
         control == .stop ? Text("Stop recording")
@@ -374,21 +414,29 @@ private struct NotchMeetingButton: View {
 
     var body: some View {
         Button {
-            guard conference.state == .recording else { return }
+            guard conference.isRecording else { return }
             if control == .mute { conference.toggleMute() }
             else { conference.toggle() }
         } label: {
             Image(systemName: control == .stop ? "stop.fill" : (muted ? "mic.slash.fill" : "mic.fill"))
                 .foregroundStyle(control == .stop || muted ? Theme.danger : .white)
                 .frame(width: 28, height: 28)
-                .background(control == .stop || muted ? Theme.danger.opacity(0.2) : .white.opacity(0.1), in: Circle())
+                .background(control == .stop || muted ? Theme.danger.opacity(hovering ? 0.4 : 0.2) : .white.opacity(hovering ? 0.25 : 0.1), in: Circle())
                 .padding(2)
                 .contentShape(Rectangle())
         }
         .font(.callout.weight(.semibold))
-        .buttonStyle(.plain)
+        .buttonStyle(NotchPressStyle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
         .accessibilityLabel(label)
         .help(label)
+    }
+}
+
+private struct NotchPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.scaleEffect(configuration.isPressed ? 0.9 : 1)
     }
 }
 

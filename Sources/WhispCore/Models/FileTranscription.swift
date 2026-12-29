@@ -86,11 +86,14 @@ extension FileTranscription {
         speakerNamesData = try JSONEncoder().encode(names)
     }
 
-    public func speakerDisplayName(_ id: String) throws -> String {
-        if let name = try speakerNames()[id] { return name }
-        var ids: [String] = []
-        for turn in try transcriptTurns() where !ids.contains(turn.speakerID) { ids.append(turn.speakerID) }
-        return "Спикер \((ids.firstIndex(of: id) ?? 0) + 1)"
+    /// Name shown for every speaker: the user's own, or `label` with the number by first appearance.
+    public func speakerDisplayNames(label: (Int) -> String = { "Спикер \($0)" }) throws -> [String: String] {
+        var names = try speakerNames()
+        var seen = Set<String>()
+        for turn in try transcriptTurns() where seen.insert(turn.speakerID).inserted {
+            if names[turn.speakerID] == nil { names[turn.speakerID] = label(seen.count) }
+        }
+        return names
     }
 
     public static func timestamp(_ seconds: Double) -> String {
@@ -99,14 +102,10 @@ extension FileTranscription {
         return String(format: "%02d:%02d:%02d", value / 3600, (value % 3600) / 60, value % 60)
     }
 
-    public func dialogueText() throws -> String {
+    public func dialogueText(label: (Int) -> String = { "Спикер \($0)" }) throws -> String {
         let turns = try transcriptTurns()
         guard !turns.isEmpty else { return transcript }
-        var names = try speakerNames()
-        var seen = Set<String>()
-        for turn in turns where seen.insert(turn.speakerID).inserted {
-            if names[turn.speakerID] == nil { names[turn.speakerID] = "Спикер \(seen.count)" }
-        }
+        let names = try speakerDisplayNames(label: label)
         return turns.map {
             "[\(Self.timestamp($0.start))] \(names[$0.speakerID] ?? $0.speakerID): \($0.text)"
         }.joined(separator: "\n\n")

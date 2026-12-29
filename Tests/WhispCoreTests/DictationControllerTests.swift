@@ -8,10 +8,10 @@ import WhispPlatform
 
 @Suite struct DictationControllerTests {
 
-    @Test func friendlyPrepareErrorIsHumanReadable() {
+    @Test func friendlyErrorIsHumanReadable() {
         let offline = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
-        #expect(DictationController.friendlyPrepareError(offline).contains("connection"))
-        #expect(DictationController.friendlyPrepareError(TranscriptionError.noBackendAvailable)
+        #expect(DictationController.friendlyError(offline).contains("connection"))
+        #expect(DictationController.friendlyError(TranscriptionError.noBackendAvailable)
             .contains("Settings"))
     }
 
@@ -144,7 +144,7 @@ import WhispPlatform
         await #expect(throws: TranscriptionError.self) {
             try await controller.startDictation()
         }
-        #expect(controller.state == .error(DictationController.friendlyPrepareError(TranscriptionError.noBackendAvailable)))
+        #expect(controller.state == .error(DictationController.friendlyError(TranscriptionError.noBackendAvailable)))
         #expect(await media.resumes == 1)         // media resumed after the failed start
     }
 
@@ -465,5 +465,165 @@ import WhispPlatform
         await controller.stopDictation()
 
         #expect(await injector.injected == ["just text"])     // normal dictation
+    }
+
+    @MainActor private final class Notices { var all: [DictationNotice] = [] }
+
+    /// Silence, or nothing but "um", must be reported and must not count as an insertion.
+    @Test(arguments: ["", "  ", "um"]) @MainActor func nothingRecognizedIsReported(_ heard: String) async throws {
+        let injector = SpyInjector(), notices = Notices()
+        let controller = DictationController(
+            capturer: StubCapturer(chunks: [chunk(0.5)]),
+            router: TranscriptionRouter(backends: [StubTranscriber(text: heard)]),
+            injector: injector, media: SpyMedia(), vad: EnergyVAD(),
+            textPostProcessor: { $0 == "um" ? "" : $0 },
+            onNotice: { notices.all.append($0) })
+        try await controller.startDictation()
+        await controller.stopDictation()
+        #expect(notices.all == [.noSpeech])
+        #expect(controller.state == .idle)
+        #expect(controller.successfulInsertionCount == 0)
+        #expect(await injector.injected.isEmpty)
+    }
+
+    /// Fails the first `failures` passes, then recognizes; reports how much audio the last pass got.
+    actor FlakyTranscriber: TranscriptionService {
+        nonisolated let id = TranscriptionBackendID.whisper
+        private var failures: Int
+        private(set) var lastSampleCount = 0
+        init(failures: Int) { self.failures = failures }
+        func availability(for options: TranscriptionOptions) async -> BackendAvailability { .ready }
+        func prepare(_ options: TranscriptionOptions) async throws {}
+        private func pass(_ samples: Int) throws -> String {
+            lastSampleCount = samples
+            if failures > 0 { failures -= 1; throw TranscriptionError.modelMissing }
+            return "saved"
+        }
+        nonisolated func stream(_ audio: AudioStream, options: TranscriptionOptions)
+            -> AsyncThrowingStream<TranscriptionEvent, Error> {
+            AsyncThrowingStream { continuation in
+                Task {
+                    do {
+                        var samples = 0
+                        for try await chunk in audio { samples += chunk.samples.count }
+                        let text = try await self.pass(samples)
+                        continuation.yield(.final(TranscriptionResult(text: text, segments: [], backend: self.id)))
+                        continuation.finish()
+                    } catch { continuation.finish(throwing: error) }
+                }
+            }
+        }
+        func transcribeFile(_ url: URL, options: TranscriptionOptions) async throws -> TranscriptionResult {
+            throw TranscriptionError.modelMissing
+        }
+    }
+
+    @Test @MainActor func oneEngineFailureDoesNotLoseTheWords() async throws {
+        let backend = FlakyTranscriber(failures: 1), injector = SpyInjector()
+        let controller = DictationController(
+            capturer: StubCapturer(chunks: [chunk(0.5), chunk(0.5)]),
+            router: TranscriptionRouter(backends: [backend]),
+            injector: injector, media: SpyMedia(), vad: EnergyVAD())
+        try await controller.startDictation()
+        await controller.stopDictation()
+        #expect(await injector.injected == ["saved"])
+        #expect(await backend.lastSampleCount == 3200)   // the retry got the whole recording
+        #expect(controller.state == .idle)
+    }
+
+    /// Never answers and ignores cancellation, like a wedged Core ML call.
+    struct HungTranscriber: TranscriptionService {
+        let id = TranscriptionBackendID.whisper
+        func availability(for options: TranscriptionOptions) async -> BackendAvailability { .ready }
+        func prepare(_ options: TranscriptionOptions) async throws {}
+        func stream(_ audio: AudioStream, options: TranscriptionOptions)
+            -> AsyncThrowingStream<TranscriptionEvent, Error> { AsyncThrowingStream { _ in } }
+        func transcribeFile(_ url: URL, options: TranscriptionOptions) async throws -> TranscriptionResult {
+            throw TranscriptionError.modelMissing
+        }
+    }
+
+    @Test @MainActor func hungEngineReleasesTheHotkey() async throws {
+        let controller = DictationController(
+            capturer: StubCapturer(chunks: [chunk(0.5)]),
+            router: TranscriptionRouter(backends: [HungTranscriber()]),
+            injector: SpyInjector(), media: SpyMedia(), vad: EnergyVAD())
+        controller.transcriptionTimeout = { _ in .milliseconds(50) }
+        try await controller.startDictation()
+        await controller.stopDictation()
+        #expect(controller.state == .error(DictationController.friendlyError(DictationFailure.timedOut)))
+        await controller.handleHotkey(.toggle)
+        #expect(controller.state == .recording)
+        await controller.stopDictation()
+    }
+
+    struct DeniedCapturer: AudioCapturer {
+        let levels = AsyncStream<Float> { $0.finish() }
+        func start(_ config: CaptureConfig) async throws -> AudioStream { throw CaptureError.permissionDenied }
+        func stop() async {}
+    }
+
+    @Test @MainActor func deniedMicrophoneIsExplained() async throws {
+        let controller = DictationController(
+            capturer: DeniedCapturer(), router: TranscriptionRouter(backends: [StubTranscriber(text: "x")]),
+            injector: SpyInjector(), media: SpyMedia(), vad: EnergyVAD())
+        await controller.handleHotkey(.toggle)
+        guard case .error(let reason) = controller.state else { Issue.record("expected an error"); return }
+        #expect(reason.contains("microphone access"))
+    }
+
+    @Test @MainActor func failedCommandLeavesSelectionAndSaysSo() async throws {
+        let injector = SelectionInjector(selection: "hello"), notices = Notices()
+        let controller = DictationController(
+            capturer: StubCapturer(chunks: [chunk(0.5)]),
+            router: TranscriptionRouter(backends: [StubTranscriber(text: "shorten it")]),
+            injector: injector, media: SpyMedia(), vad: EnergyVAD(),
+            commandProcessor: { _, _ in nil }, onNotice: { notices.all.append($0) })
+        controller.commandModeEnabled = true
+        try await controller.startDictation()
+        await controller.stopDictation()
+        #expect(await injector.injected.isEmpty)
+        #expect(notices.all == [.commandFailed])
+    }
+
+    /// "Retry" in Settings and picking another engine come right after a failed dictation.
+    @Test @MainActor func prewarmWorksAfterAFailedDictation() async throws {
+        let backend = FailingOncePreparer()
+        let controller = DictationController(capturer: StubCapturer(chunks: []), router: TranscriptionRouter(backends: [backend]),
+                                             injector: SpyInjector(), media: SpyMedia(), vad: EnergyVAD())
+        try? await controller.startDictation()
+        guard case .error = controller.state, case .failed = controller.engineStatus else { Issue.record("expected failure"); return }
+        controller.prewarm()
+        for _ in 0..<1000 where controller.engineStatus != .ready(.whisper) { await Task.yield() }
+        #expect(controller.engineStatus == .ready(.whisper))
+        #expect(controller.state == .idle)
+    }
+
+    private actor FailingOncePreparer: TranscriptionService {
+        nonisolated let id = TranscriptionBackendID.whisper
+        private var failed = false
+        func availability(for options: TranscriptionOptions) async -> BackendAvailability { .ready }
+        func prepare(_ options: TranscriptionOptions) async throws {
+            if !failed { failed = true; throw URLError(.notConnectedToInternet) }
+        }
+        nonisolated func stream(_ audio: AudioStream, options: TranscriptionOptions)
+            -> AsyncThrowingStream<TranscriptionEvent, Error> { AsyncThrowingStream { $0.finish() } }
+        func transcribeFile(_ url: URL, options: TranscriptionOptions) async throws -> TranscriptionResult {
+            throw TranscriptionError.modelMissing
+        }
+    }
+
+    @Test @MainActor func engineStatusFollowsPrewarm() async throws {
+        func controller(_ backends: [any TranscriptionService]) -> DictationController {
+            DictationController(capturer: StubCapturer(chunks: []), router: TranscriptionRouter(backends: backends),
+                                injector: SpyInjector(), media: SpyMedia(), vad: EnergyVAD())
+        }
+        func settled(_ controller: DictationController) async -> EngineStatus {
+            controller.prewarm()
+            for _ in 0..<1000 where controller.engineStatus == .unknown || controller.engineStatus == .loading { await Task.yield() }
+            return controller.engineStatus
+        }
+        #expect(await settled(controller([StubTranscriber(text: "")])) == .ready(.whisper))
+        guard case .failed = await settled(controller([])) else { Issue.record("expected failure"); return }
     }
 }

@@ -34,8 +34,8 @@ enum EnhancementProvider: String, CaseIterable, Identifiable {
         switch self {
         case .openAI:     ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"]
         case .groq:       ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.6-27b"]
-        case .openRouter: ["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet", "meta-llama/llama-3.3-70b-instruct", "google/gemini-2.0-flash-001"]
-        case .anthropic:  ["claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"]
+        case .openRouter: ["openai/gpt-4o-mini", "anthropic/claude-haiku-5.5", "meta-llama/llama-3.3-70b-instruct", "google/gemini-3.8-flash"]
+        case .anthropic:  ["claude-haiku-5-5", "claude-sonnet-5-6"]
         }
     }
 

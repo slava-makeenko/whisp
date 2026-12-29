@@ -6,59 +6,83 @@ import WhispASR
 public struct TranscriptionJob: Identifiable, Sendable, Equatable {
     public enum State: Sendable, Equatable {
         case queued
-        case running(Double)   // 0…1 progress
+        case running(Double)   // 0…1 progress; meaningful while the stage is `.transcribing`
         case done(String)
-        case failed(String)
+        case failed(String)    // a fixed English string the UI translates
+    }
+    /// What a running job is doing right now.
+    public enum Stage: Sendable, Equatable {
+        case preparingModel, extractingAudio, findingSpeakers, transcribing, formatting
     }
     public enum Mode: Sendable { case plain, speakers }
     public let mode: Mode
     public var turns: [FileTranscriptTurn] = []
-    public var stage: String = "Подготовка аудио"
+    public var stage: Stage = .preparingModel
+    /// Pieces of speech that couldn't be decoded; the rest of the transcript is complete.
+    public var skippedFragments = 0
     public let id: UUID
     public let url: URL
+    /// The user's file name. Differs from `url` when a stored copy is transcribed again.
+    public let name: String
     public var state: State
 
-    public init(id: UUID = UUID(), url: URL, state: State = .queued, mode: Mode = .plain) {
+    public init(id: UUID = UUID(), url: URL, name: String? = nil, state: State = .queued, mode: Mode = .plain) {
         self.mode = mode
         self.id = id
         self.url = url
+        self.name = name ?? url.lastPathComponent
         self.state = state
+    }
+
+    public var isFinished: Bool {
+        switch state {
+        case .queued, .running: false
+        case .done, .failed:    true
+        }
     }
 }
 
-/// Serial file-transcription queue. Selects/prepares a backend once, then runs each file in time
-/// windows so it reports real progress (and streams text). Video containers have their audio track
-/// extracted first (`MediaPreparer`). Job updates are published via the `updates` stream.
+/// Serial file-transcription queue. Prepares a backend, then runs each file in time windows so it
+/// reports real progress. Video containers have their audio track extracted first (`MediaPreparer`).
+/// Job updates are published via the `updates` stream.
 public actor TranscriptionQueue {
     private let diarizer: any FileSpeakerDiarizing
     private let router: TranscriptionRouter
-    private let options: TranscriptionOptions
+    private let options: @Sendable () -> TranscriptionOptions
     private var jobs: [TranscriptionJob] = []
     private var processing = false
-    private var speakerTask: Task<[FileTranscriptTurn], Error>?
-    private var speakerJobID: UUID?
+    private var current: (id: UUID, task: Task<Void, Error>)?
 
-    /// Optional post-processing applied to each file's transcript (same pipeline as dictation).
-    public var textPostProcessor: (@Sendable (String) async -> String)?
+    /// Applied to each plain transcript (same pipeline as dictation).
+    private let textPostProcessor: (@Sendable (String) async -> String)?
+    /// Applied to each speaker turn, which must keep its wording: the user's dictionary only.
+    private let turnPostProcessor: (@Sendable (String) async -> String)?
 
     public nonisolated let updates: AsyncStream<[TranscriptionJob]>
     private let continuation: AsyncStream<[TranscriptionJob]>.Continuation
 
+    /// `options` is read for every file, so a language or engine changed in Settings applies at once.
     public init(router: TranscriptionRouter,
-                options: TranscriptionOptions = .init(),
+                options: @escaping @Sendable () -> TranscriptionOptions = { .init() },
                 diarizer: any FileSpeakerDiarizing = FileSpeakerDiarizer(),
-                textPostProcessor: (@Sendable (String) async -> String)? = nil) {
+                textPostProcessor: (@Sendable (String) async -> String)? = nil,
+                turnPostProcessor: (@Sendable (String) async -> String)? = nil) {
         self.diarizer = diarizer
         self.router = router
         self.options = options
         self.textPostProcessor = textPostProcessor
+        self.turnPostProcessor = turnPostProcessor
         (updates, continuation) = AsyncStream.makeStream(of: [TranscriptionJob].self)
     }
 
     public func currentJobs() -> [TranscriptionJob] { jobs }
 
     public func enqueue(_ urls: [URL], mode: TranscriptionJob.Mode = .plain) async {
-        for url in urls { jobs.append(TranscriptionJob(url: url, mode: mode)) }
+        await enqueue(urls.map { TranscriptionJob(url: $0, mode: mode) })
+    }
+
+    public func enqueue(_ new: [TranscriptionJob]) async {
+        jobs += new
         emit()
         await processPending()
     }
@@ -72,9 +96,9 @@ public actor TranscriptionQueue {
         await processPending()
     }
 
-    /// Drops a job from the queue (e.g. once it's been moved to the Files history).
+    /// Drops a job from the queue, stopping it if it is the one running.
     public func remove(_ id: UUID) {
-        if speakerJobID == id { speakerTask?.cancel() }
+        if current?.id == id { current?.task.cancel() }
         jobs.removeAll { $0.id == id }
         emit()
     }
@@ -84,182 +108,202 @@ public actor TranscriptionQueue {
         processing = true
         defer { processing = false }
 
-        let service: any TranscriptionService
-        do {
-            service = try await router.select(for: options)
-            try await service.prepare(options)
-        } catch {
-            failQueued(error)
-            return
-        }
-
-        while let index = jobs.firstIndex(where: { $0.state == .queued }) {
-            let id = jobs[index].id
-            let url = jobs[index].url
-            let mode = jobs[index].mode
-            jobs[index].state = .running(0)
-            emit()
-            // Video → extract audio to a temp .m4a first; audio files transcribe in place.
-            let extracted = await MediaPreparer.extractedAudioURL(for: url)
-            defer { if let extracted { try? FileManager.default.removeItem(at: extracted) } }
+        while let job = jobs.first(where: { $0.state == .queued }) {
+            let task = Task { try await self.process(job) }
+            current = (job.id, task)
             do {
-                if mode == .speakers {
-                    let inputURL = extracted ?? url
-                    let task = Task { try await self.transcribeSpeakers(inputURL, service: service, jobID: id) }
-                    speakerTask = task
-                    speakerJobID = id
-                    defer { speakerTask = nil; speakerJobID = nil }
-                    let turns = try await withTaskCancellationHandler {
-                        try await task.value
-                    } onCancel: { task.cancel() }
-                    try Task.checkCancellation()
-                    if let current = jobs.firstIndex(where: { $0.id == id }) { jobs[current].turns = turns }
-                    update(id, .done(turns.map(\.text).joined(separator: "\n")))
-                    continue
-                }
-                let raw = try await transcribeWindowed(extracted ?? url, service: service, jobID: id)
-                let text = await textPostProcessor?(raw) ?? raw
-                update(id, .done(text))
+                try await task.value
             } catch {
-                update(id, .failed(String(describing: error)))
+                Log.asr.error("file transcription failed: \(String(describing: error), privacy: .public)")
+                update(job.id) { $0.state = .failed(Self.friendlyError(error, url: job.url)) }
             }
+            current = nil
         }
     }
 
-    private func transcribeSpeakers(_ url: URL, service: any TranscriptionService,
-                                    jobID: UUID) async throws -> [FileTranscriptTurn] {
-        setStage(jobID, "Определение спикеров · первый запуск может потребовать загрузки моделей")
-        let segments = try await diarizer.diarizeFile(url)
-        setStage(jobID, "Распознавание реплик")
+    private func process(_ job: TranscriptionJob) async throws {
+        update(job.id) { $0.state = .running(0); $0.stage = .preparingModel; $0.skippedFragments = 0 }
+        let options = options()
+        let service = try await router.prepareFirstReady(for: options)
+
+        update(job.id) { $0.stage = .extractingAudio }
+        let extracted = try await MediaPreparer.extractedAudioURL(for: job.url)
+        defer { if let extracted { try? FileManager.default.removeItem(at: extracted) } }
         try Task.checkCancellation()
-        guard !segments.isEmpty else { return [] }
-        let file = try AVAudioFile(forReading: url)
-        let rate = file.processingFormat.sampleRate
-        var turns: [FileTranscriptTurn] = []
-        for (index, segment) in segments.enumerated() {
+
+        let input = extracted ?? job.url
+        switch job.mode {
+        case .speakers:
+            let turns = try await transcribeSpeakers(input, service: service, options: options, jobID: job.id)
+            update(job.id) { $0.turns = turns; $0.state = .done(turns.map(\.text).joined(separator: "\n")) }
+        case .plain:
+            let raw = try await transcribeWindowed(input, service: service, options: options, jobID: job.id)
             try Task.checkCancellation()
-            guard jobs.contains(where: { $0.id == jobID }) else { throw CancellationError() }
-            guard segment.start.isFinite, segment.end.isFinite, segment.start >= 0,
-                  segment.end > segment.start, segment.end <= Double(file.length) / rate + 0.1 else {
-                throw FileSpeakerDiarizer.Failure.invalidSegment
-            }
-            file.framePosition = AVAudioFramePosition(segment.start * rate)
-            let end = min(file.length, AVAudioFramePosition(segment.end * rate))
-            var texts: [String] = []
-            while file.framePosition < end {
-                try Task.checkCancellation()
-                let count = AVAudioFrameCount(min(end - file.framePosition, AVAudioFramePosition(rate * 30)))
-                guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count) else {
-                    throw CocoaError(.fileReadUnknown)
-                }
-                try file.read(into: buffer, frameCount: count)
-                guard buffer.frameLength > 0, let samples = Self.mono16k(buffer) else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                let text = try await Self.transcribeWindow(samples, service: service, options: options)
-                if !text.isEmpty { texts.append(text) }
-            }
-            turns.append(.init(speakerID: segment.speakerId, start: segment.start,
-                               end: segment.end, text: texts.joined(separator: " ")))
-            update(jobID, .running(Double(index + 1) / Double(segments.count)))
+            update(job.id) { $0.stage = .formatting }
+            let text = raw.isEmpty ? raw : await textPostProcessor?(raw) ?? raw
+            try Task.checkCancellation()
+            update(job.id) { $0.state = .done(text) }
         }
+    }
+
+    private func transcribeSpeakers(_ url: URL, service: any TranscriptionService, options: TranscriptionOptions,
+                                    jobID: UUID) async throws -> [FileTranscriptTurn] {
+        update(jobID) { $0.stage = .findingSpeakers }
+        // A mono copy, because the diarizer hears only the left channel of a stereo file.
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("whisp-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: copy) }
+        let loudness = try await Self.writeMono(url, to: copy)
+        let file = try AVAudioFile(forReading: copy)
+        let duration = Double(file.length) / AudioWindowReader.sampleRate
+        var segments = try await diarizer.diarizeFile(copy)
+        update(jobID) { $0.stage = .transcribing }
+        try Task.checkCancellation()
+        guard segments.allSatisfy({ $0.start.isFinite && $0.end.isFinite && $0.start >= 0
+            && $0.end > $0.start && $0.end <= duration + 0.1 }) else { throw FileSpeakerDiarizer.Failure.invalidSegment }
+        if segments.isEmpty {
+            // No voice was singled out; if there is sound, let the speech model decide what it is.
+            guard loudness.contains(where: { $0 > SpeechCoverage.threshold }) else { return [] }
+            segments = [.init(speakerId: "S1", start: 0, end: duration)]
+        }
+        segments = SpeechCoverage.complete(segments, loudness: loudness)
+        var turns: [FileTranscriptTurn] = []
+        var pieces = (succeeded: 0, failed: 0)
+        for (index, segment) in segments.enumerated() {
+            var position = AVAudioFramePosition(segment.start * AudioWindowReader.sampleRate)
+            let end = min(file.length, AVAudioFramePosition(segment.end * AudioWindowReader.sampleRate))
+            var texts: [String] = []
+            while position < end {
+                try Task.checkCancellation()
+                let limit = 30 * Int(AudioWindowReader.sampleRate)
+                var samples = try Self.read(file, from: position, count: min(Int(end - position), limit))
+                if position + AVAudioFramePosition(samples.count) < end {   // more to come: don't cut a word in half
+                    samples = Array(samples[..<AudioWindowReader.quietestCut(in: [samples], limit: samples.count, search: limit / 5)])
+                }
+                position += AVAudioFramePosition(samples.count)
+                if let text = try await recognize(samples, service: service, options: options, pieces: &pieces) {
+                    texts.append(await turnPostProcessor?(text) ?? text)
+                }
+            }
+            if !texts.isEmpty {
+                turns.append(.init(speakerID: segment.speakerId, start: segment.start,
+                                   end: segment.end, text: texts.joined(separator: " ")))
+            }
+            update(jobID) { $0.state = .running(Double(index + 1) / Double(segments.count)); $0.skippedFragments = pieces.failed }
+        }
+        if pieces.succeeded == 0, pieces.failed > 0 { throw ConferenceTranscriptionError.recognitionFailed }
         return turns
     }
 
     /// Transcribes `url` in ~30 s windows, updating the job's progress after each. Falls back to a
     /// one-shot decode if the file can't be opened as audio frames.
-    private func transcribeWindowed(_ url: URL, service: any TranscriptionService, jobID: UUID) async throws -> String {
-        guard let file = try? AVAudioFile(forReading: url), file.length > 0 else {
+    private func transcribeWindowed(_ url: URL, service: any TranscriptionService, options: TranscriptionOptions,
+                                    jobID: UUID) async throws -> String {
+        update(jobID) { $0.stage = .transcribing }
+        guard let reader = try? AudioWindowReader(url: url, layout: .mono, windowSeconds: 30) else {
             return try await service.transcribeFile(url, options: options).text
         }
-        let format = file.processingFormat
-        let total = file.length
-        let windowFrames = AVAudioFrameCount(max(1, format.sampleRate * 30))
-        var fullText = ""
-        while file.framePosition < total, !Task.isCancelled {
-            // Removing the job from the queue cancels it: stop so the queue moves on.
-            guard jobs.contains(where: { $0.id == jobID }) else { throw CancellationError() }
-            guard let window = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: windowFrames) else { break }
-            try file.read(into: window, frameCount: windowFrames)
-            if window.frameLength == 0 { break }
-            if let samples = Self.mono16k(window) {
-                let text = try await Self.transcribeWindow(samples, service: service, options: options)
-                if !text.isEmpty { fullText += fullText.isEmpty ? text : " " + text }
+        var texts: [String] = []
+        var pieces = (succeeded: 0, failed: 0)
+        while let window = try reader.next() {
+            try Task.checkCancellation()
+            if let text = try await recognize(window.channels[0], service: service, options: options, pieces: &pieces) {
+                texts.append(text)
             }
-            update(jobID, .running(min(1, Double(file.framePosition) / Double(total))))
+            let end = window.start + Double(window.channels[0].count) / AudioWindowReader.sampleRate
+            update(jobID) { $0.state = .running(min(1, end / reader.duration)); $0.skippedFragments = pieces.failed }
         }
-        return fullText
+        if pieces.succeeded == 0, pieces.failed > 0 { throw ConferenceTranscriptionError.recognitionFailed }
+        return texts.joined(separator: " ")
     }
 
-    private func setStage(_ id: UUID, _ stage: String) {
-        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
-        jobs[index].stage = stage
-        emit()
-    }
-
-    private func failQueued(_ error: Error) {
-        for index in jobs.indices where jobs[index].state == .queued {
-            jobs[index].state = .failed(String(describing: error))
+    /// One bad window must not throw away an hour of finished work: it is retried, then skipped and
+    /// counted. Only when nothing at all could be decoded does the job fail.
+    private func recognize(_ samples: [Float], service: any TranscriptionService, options: TranscriptionOptions,
+                           pieces: inout (succeeded: Int, failed: Int)) async throws -> String? {
+        for attempt in 0..<2 {
+            do {
+                let text = try await service.recognize(samples, options: options)
+                pieces.succeeded += 1
+                return text.isEmpty ? nil : text
+            } catch {
+                try Task.checkCancellation()
+                if attempt == 1 {
+                    pieces.failed += 1
+                    if pieces.succeeded == 0, pieces.failed >= 3 { throw error }
+                }
+            }
         }
-        emit()
+        return nil
     }
 
-    private func update(_ id: UUID, _ state: TranscriptionJob.State) {
+    private func update(_ id: UUID, _ change: (inout TranscriptionJob) -> Void) {
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
-        jobs[index].state = state
+        change(&jobs[index])
         emit()
     }
 
     private func emit() { continuation.yield(jobs) }
 
-    // MARK: - Windowed decode helpers (nonisolated: pure, no actor state)
-
-    private nonisolated static func transcribeWindow(_ samples: [Float], service: any TranscriptionService,
-                                                     options: TranscriptionOptions) async throws -> String {
-        let (stream, cont) = AsyncThrowingStream.makeStream(of: AudioChunk.self)
-        cont.yield(AudioChunk(samples: samples, sampleRate: 16_000))
-        cont.finish()
-        var text = ""
-        for try await event in service.stream(stream, options: options) {
-            if case .final(let result) = event { text = result.text }
+    /// A short reason the user can act on; the raw error goes to the log.
+    static func friendlyError(_ error: Error, url: URL) -> String {
+        if !FileManager.default.fileExists(atPath: url.path) {
+            return "The file is no longer where it was. Add it again."
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch error {
+        case MediaPreparationError.noAudioTrack:
+            return "This video has no sound, so there is nothing to transcribe."
+        case is MediaPreparationError, is CocoaError:
+            return "This file can't be read. It may be damaged or in an unsupported format."
+        case is TranscriptionError:
+            return DictationController.friendlyError(error)
+        default:
+            let domain = (error as NSError).domain
+            if domain == NSURLErrorDomain { return DictationController.friendlyError(error) }
+            if domain == NSOSStatusErrorDomain || domain == "com.apple.coreaudio.avfaudio" {
+                return "This file can't be read. It may be damaged or in an unsupported format."
+            }
+            return "Transcription failed. Press Retry to try again."
+        }
     }
 
-    /// Downmixes a window to mono and resamples it to the backends' canonical 16 kHz mono float.
-    private nonisolated static func mono16k(_ input: AVAudioPCMBuffer) -> [Float]? {
-        let frames = Int(input.frameLength)
-        guard frames > 0, let src = input.floatChannelData else { return nil }
-        let channels = Int(input.format.channelCount)
-        var mono = [Float](repeating: 0, count: frames)
-        for c in 0..<channels {
-            let p = src[c]
-            for i in 0..<frames { mono[i] += p[i] }
+    /// Exactly `count` frames: a single read may stop a few short, and the leftover hundredths of a
+    /// second, recognized on their own, come back as words nobody said.
+    private nonisolated static func read(_ file: AVAudioFile, from position: AVAudioFramePosition, count: Int) throws -> [Float] {
+        file.framePosition = position
+        var samples: [Float] = []
+        while samples.count < count {
+            let missing = AVAudioFrameCount(count - samples.count)
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: missing) else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            try file.read(into: buffer, frameCount: missing)
+            guard buffer.frameLength > 0, let data = buffer.floatChannelData else { throw CocoaError(.fileReadCorruptFile) }
+            samples.append(contentsOf: UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength)))
         }
-        if channels > 1 { let inv = 1 / Float(channels); for i in 0..<frames { mono[i] *= inv } }
+        return samples
+    }
 
-        let rate = input.format.sampleRate
-        if rate == 16_000 { return mono }
-
-        guard let monoFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
-                                          channels: 1, interleaved: false),
-              let monoBuf = AVAudioPCMBuffer(pcmFormat: monoFmt, frameCapacity: AVAudioFrameCount(frames)),
-              let dst = monoBuf.floatChannelData,
-              let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
-                                         channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: monoFmt, to: target) else { return mono }
-        monoBuf.frameLength = AVAudioFrameCount(frames)
-        mono.withUnsafeBufferPointer { dst[0].update(from: $0.baseAddress!, count: frames) }
-
-        let capacity = AVAudioFrameCount(Double(frames) * 16_000 / rate) + 1024
-        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return mono }
-        var fed = false
-        var error: NSError?
-        let status = converter.convert(to: output, error: &error) { _, inStatus in
-            if fed { inStatus.pointee = .noDataNow; return nil }
-            fed = true; inStatus.pointee = .haveData; return monoBuf
+    /// Saves `url` as 16 kHz mono and returns its loudness for `SpeechCoverage`.
+    private nonisolated static func writeMono(_ url: URL, to copy: URL) async throws -> [Float] {
+        let reader = try AudioWindowReader(url: url, layout: .mono, windowSeconds: 30)
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: AudioWindowReader.sampleRate, channels: 1) else {
+            throw CocoaError(.fileWriteUnknown)
         }
-        guard status != .error, let channel = output.floatChannelData, output.frameLength > 0 else { return mono }
-        return Array(UnsafeBufferPointer(start: channel[0], count: Int(output.frameLength)))
+        let file = try AVAudioFile(forWriting: copy, settings: format.settings)
+        var loudness: [Float] = [], rest: [Float] = []
+        while let window = try reader.next() {
+            try Task.checkCancellation()
+            let samples = window.channels[0]
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+                  let data = buffer.floatChannelData else { throw CocoaError(.fileWriteUnknown) }
+            buffer.frameLength = AVAudioFrameCount(samples.count)
+            data[0].update(from: samples, count: samples.count)
+            try file.write(from: buffer)
+            rest += samples
+            let whole = rest.count / SpeechCoverage.frame * SpeechCoverage.frame
+            loudness += SpeechCoverage.loudness(Array(rest[..<whole]))
+            rest.removeFirst(whole)
+        }
+        return loudness + SpeechCoverage.loudness(rest)
     }
 }

@@ -81,7 +81,9 @@ import Testing
         #expect(tapUID == "test.tap")
     }
 
-    @Test func reducesSyntheticSpeakerEchoAfterConvergence() throws {
+    /// The echo has to go and the user's own voice has to stay. Compared with the same recording
+    /// merely re-encoded, so the AAC encoder's own losses can't pass for echo cancellation.
+    @Test func removesSpeakerEchoButKeepsTheUsersVoice() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("whisp-aec3-effect-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -89,22 +91,14 @@ import Testing
 
         let inputURL = directory.appendingPathComponent("echo.wav")
         let outputURL = directory.appendingPathComponent("cleaned.m4a")
-        let originalMic = try Self.writeEchoFixture(to: inputURL, seconds: 8)
-
+        let reencodedURL = directory.appendingPathComponent("reencoded.m4a")
+        try Self.writeEchoFixture(to: inputURL, reencodedCopy: reencodedURL, seconds: 14)
         _ = try ConferenceEchoCleaner.clean(inputURL: inputURL, outputURL: outputURL)
 
-        let output = try AVAudioFile(forReading: outputURL)
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: output.processingFormat,
-                                                   frameCapacity: AVAudioFrameCount(output.length)))
-        try output.read(into: buffer)
-        let channel = try #require(buffer.floatChannelData?[0])
-        let cleanedMic = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
-        let comparisonStart = 4 * 48_000
-        let comparableCount = min(originalMic.count, cleanedMic.count)
-        let originalRMS = Self.rms(originalMic[comparisonStart..<comparableCount])
-        let cleanedRMS = Self.rms(cleanedMic[comparisonStart..<comparableCount])
-
-        #expect(cleanedRMS < originalRMS * 0.95)
+        let before = try Self.micChannel(of: reencodedURL), after = try Self.micChannel(of: outputURL)
+        let echoOnly = 6 * 48_000..<9 * 48_000, voiceOnly = 11 * 48_000..<13 * 48_000
+        #expect(Self.rms(after[echoOnly]) < Self.rms(before[echoOnly]) * 0.1)      // at least 20 dB
+        #expect(Self.rms(after[voiceOnly]) > Self.rms(before[voiceOnly]) * 0.7)    // within 3 dB
     }
 
     @Test func conferenceWriterKeepsChannelsSeparate() throws {
@@ -121,11 +115,11 @@ import Testing
         let right = (0..<frameCount).map {
             Float(sin(2 * Double.pi * 880 * Double($0) / 48_000)) * 0.2
         }
-        var writer: ConferenceRecordingWriter? = try ConferenceRecordingWriter(
-            url: url, sampleRate: 48_000, channels: 2)
-        writer?.append([left, right], frames: frameCount)
-        writer?.finish()
-        writer = nil
+        // The transcriber opens the file right after `finish()`, while the writer is still alive.
+        let writer = try ConferenceRecordingWriter(url: url, sampleRate: 48_000, channels: 2)
+        writer.append([left, right], frames: frameCount)
+        writer.finish()
+        #expect(!writer.didFail)
 
         let file = try AVAudioFile(forReading: url)
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat,
@@ -176,36 +170,45 @@ import Testing
         try file.write(from: buffer)
     }
 
-    private static func writeEchoFixture(to url: URL, seconds: Int) throws -> [Float] {
-        let sampleRate = 48_000
-        let frameCount = sampleRate * seconds
-        let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                                sampleRate: Double(sampleRate),
-                                                channels: 2,
-                                                interleaved: false))
-        let file = try AVAudioFile(forWriting: url,
-                                   settings: wavSettings(channels: 2),
-                                   commonFormat: .pcmFormatFloat32,
-                                   interleaved: false)
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format,
-                                                   frameCapacity: AVAudioFrameCount(frameCount)))
+    /// 0–10 s: band-limited noise from the speakers, echoed into the mic. From 10 s on the speakers are
+    /// silent and only the user's voice (a 220 Hz tone with harmonics) is in the mic.
+    private static func writeEchoFixture(to url: URL, reencodedCopy: URL, seconds: Int) throws {
+        let frameCount = 48_000 * seconds
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount)))
         let channels = try #require(buffer.floatChannelData)
         buffer.frameLength = AVAudioFrameCount(frameCount)
 
-        var render = [Float](repeating: 0, count: frameCount)
-        var mic = [Float](repeating: 0, count: frameCount)
         var state: UInt32 = 0x1234_5678
+        var low: Float = 0
         for i in 0..<frameCount {
             state = 1_664_525 &* state &+ 1_013_904_223
-            render[i] = (Float(state) / Float(UInt32.max) * 2 - 1) * 0.18
-            let delayed = i >= 4_800 ? render[i - 4_800] * 0.45 : 0
-            let reflection = i >= 5_280 ? render[i - 5_280] * 0.12 : 0
-            mic[i] = delayed + reflection
-            channels[0][i] = mic[i]
-            channels[1][i] = render[i]
+            low += 0.25 * ((Float(state) / Float(UInt32.max) * 2 - 1) - low)
+            channels[1][i] = i < 10 * 48_000 ? low * 0.6 : 0
         }
-        try file.write(from: buffer)
-        return mic
+        for i in 0..<frameCount {
+            let echo = (i >= 4_800 ? channels[1][i - 4_800] * 0.45 : 0) + (i >= 5_280 ? channels[1][i - 5_280] * 0.12 : 0)
+            let t = 2 * Double.pi * 220 * Double(i) / 48_000
+            let voice = i >= 10 * 48_000 ? Float(sin(t) + 0.5 * sin(2 * t) + 0.3 * sin(3 * t)) * 0.1 : 0
+            channels[0][i] = echo + voice
+        }
+        for (target, settings) in [(url, wavSettings(channels: 2)),
+                                   (reencodedCopy, [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
+                                                    AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192_000])] {
+            let file = try AVAudioFile(forWriting: target, settings: settings,
+                                       commonFormat: .pcmFormatFloat32, interleaved: false)
+            try file.write(from: buffer)
+            file.close()
+        }
+    }
+
+    private static func micChannel(of url: URL) throws -> [Float] {
+        let file = try AVAudioFile(forReading: url)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                                                   frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: buffer)
+        let channel = try #require(buffer.floatChannelData?[0])
+        return Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
     }
 
     private static func writeIdenticalStereoFixture(to url: URL) throws {

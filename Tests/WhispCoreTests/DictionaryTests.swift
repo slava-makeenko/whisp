@@ -25,6 +25,13 @@ import SwiftData
                 == "iOS and iOS")
     }
 
+    @Test func processorReplacesWholeWordsOnly() {
+        let replacements = [Replacement(term: "ai", replacement: "AI"), Replacement(term: "кот", replacement: "Кот"),
+                            Replacement(term: "c++", replacement: "C++ ($1)")]
+        #expect(DictionaryProcessor.apply(replacements, to: "ai wrote an email, который принёс кот. c++!")
+                == "AI wrote an email, который принёс Кот. C++ ($1)!")
+    }
+
     @Test func storeCRUDAndReplacements() async throws {
         let store = DictionaryStore(modelContainer: try makeContainer())
         try await store.add(term: "github", replacement: "GitHub")
@@ -34,6 +41,7 @@ import SwiftData
         let replacements = try await store.enabledReplacements()
         #expect(replacements.count == 1)
         #expect(replacements.first?.replacement == "GitHub")
+        #expect(try await store.vocabulary().sorted() == ["GitHub", "noop"])   // a bare term still helps recognition
 
         let id = try #require(try await store.all().first { $0.term == "github" }?.id)
         try await store.delete(id: id)

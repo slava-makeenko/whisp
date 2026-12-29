@@ -7,12 +7,15 @@ import UniformTypeIdentifiers
 import WhispCore
 import WhispAudio
 
-/// The "Conference" sidebar tab: recordings made in Conference Mode, each with its transcript and a
+/// The "Meetings" sidebar tab: recordings made in Conference Mode, each with its transcript and a
 /// player for the captured audio. Master list on the left, detail (player + transcript) on the right.
 struct ConferencesView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(EchoCleaningStore.self) private var echoCleaningStore
+    @Environment(SummaryStore.self) private var summaryStore
+    @Environment(ConferenceController.self) private var controller
     @Query(sort: \Conference.createdAt, order: .reverse) private var conferences: [Conference]
+    @State private var pendingDeletion: Conference?
     @State private var selection: UUID?
     @State private var searchText = ""
 
@@ -20,7 +23,11 @@ struct ConferencesView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            list.frame(width: 300)
+            VStack(spacing: 0) {
+                MeetingRecorderCard().padding(12)
+                list
+            }
+            .frame(width: 300)
             Divider()
             detail.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -29,6 +36,16 @@ struct ConferencesView: View {
         .onAppear { if selection == nil { selection = conferences.first?.id } }
         .onChange(of: filtered.map(\.id)) { _, ids in
             if let selection, !ids.contains(selection) { self.selection = nil }
+        }
+        .onChange(of: conferences.first?.id) { old, new in
+            if let new, conferences.contains(where: { $0.id == old }) || old == nil { selection = new }   // just recorded
+        }
+        .confirmationDialog("Delete this meeting?", isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
+                            presenting: pendingDeletion) { meeting in
+            Button("Delete", role: .destructive) { delete(meeting) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("The recording and its transcript will be deleted from this Mac. This can't be undone.")
         }
     }
 
@@ -52,6 +69,7 @@ struct ConferencesView: View {
                     ForEach(section.items) { conf in
                         ConferenceRow(conference: conf)
                             .tag(conf.id)
+                            .selectableRow(selected: selection == conf.id)
                     }
                 } header: {
                     if Calendar.current.isDateInToday(section.day) { Text("Today") }
@@ -66,12 +84,9 @@ struct ConferencesView: View {
         .overlay {
             if conferences.isEmpty {
                 ContentUnavailableView {
-                    Label("No conference recordings yet.", systemImage: "person.2.wave.2")
+                    Label("No meetings yet", systemImage: "person.2.wave.2")
                 } description: {
-                    Text("Press your Meeting hotkey (set in Settings → General) to record a meeting — your mic + the system audio. The first time, macOS asks for Audio Recording permission.")
-                } actions: {
-                    Button("Open Privacy Settings") { Self.openPrivacySettings() }
-                        .buttonStyle(.bordered)
+                    Text("Press Record Meeting or your meeting shortcut. whisp records your microphone and the Mac's sound; the first time, macOS asks for permission.")
                 }
             } else if filtered.isEmpty {
                 ContentUnavailableView("No search results", systemImage: "magnifyingglass",
@@ -82,9 +97,9 @@ struct ConferencesView: View {
 
     @ViewBuilder private var detail: some View {
         if let conf = selected {
-            ConferenceDetail(conference: conf) { delete(conf) }.id(conf.id)
+            ConferenceDetail(conference: conf) { pendingDeletion = conf }.id(conf.id)
         } else {
-            Text("Select a conference")
+            Text("Select a meeting")
                 .font(.title3).foregroundStyle(Theme.secondaryText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -92,30 +107,116 @@ struct ConferencesView: View {
 
     private func delete(_ conf: Conference) {
         echoCleaningStore.remove(conf.id)
+        summaryStore.remove(conf.id)
+        controller.cancelTranscription(of: conf.id)
         if let url = conf.audioURL { try? FileManager.default.removeItem(at: url) }
         if let url = conf.echoCleanedAudioURL { try? FileManager.default.removeItem(at: url) }
         let nextID = filtered.first { $0.id != conf.id }?.id
         modelContext.delete(conf)
-        try? modelContext.save()
+        modelContext.saveOrWarn()
         selection = nextID
     }
+}
 
-    private static func openPrivacySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
-            NSWorkspace.shared.open(url)
+/// Start/stop, and while recording: time, both sound levels and anything that is wrong.
+private struct MeetingRecorderCard: View {
+    @Environment(ConferenceController.self) private var controller
+
+    var body: some View {
+        if controller.isRecording, let started = controller.recordingStartedAt {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Circle().fill(Theme.danger).frame(width: 8, height: 8)
+                    Text("Recording").fontWeight(.semibold)
+                    Spacer()
+                    Text(started, style: .timer).monospacedDigit().foregroundStyle(Theme.secondaryText)
+                }
+                level(LocalizedStringKey(controller.micMuted ? "You · muted" : "You"), controller.levels.mic)
+                level("Other side", controller.levels.system)
+                if let problem = controller.problem {
+                    Label(LocalizedStringKey(problem.message), systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if problem == .otherSideSilent {
+                        Button("Open Privacy Settings") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                        }
+                        .buttonStyle(.whisp())
+                    }
+                }
+                HStack(spacing: 8) {
+                    Button(LocalizedStringKey(controller.micMuted ? "Unmute" : "Mute"),
+                           systemImage: controller.micMuted ? "mic.slash.fill" : "mic.fill") { controller.toggleMute() }
+                        .buttonStyle(.whisp())
+                    Button("Stop", systemImage: "stop.fill") { controller.toggle() }.buttonStyle(.whisp(.prominent))
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(Theme.primaryText)
+            .padding(12)
+            .background(Theme.cardBG, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
+        } else {
+            Button { controller.toggle() } label: {
+                Label("Record Meeting", systemImage: "record.circle").frame(maxWidth: .infinity, minHeight: 32)
+            }
+            .buttonStyle(.whisp(.prominent))
+        }
+    }
+
+    private func level(_ title: LocalizedStringKey, _ value: Float) -> some View {
+        HStack(spacing: 8) {
+            Text(title).foregroundStyle(Theme.secondaryText).frame(width: 104, alignment: .leading)
+            Capsule().fill(Theme.hairline).frame(height: 5)
+                .overlay {
+                    // Speech RMS is small: amplified so a normal voice fills most of the bar.
+                    Capsule().fill(Theme.accent).scaleEffect(x: CGFloat(min(1, value * 8)), anchor: .leading)
+                        .animation(.easeOut(duration: 0.1), value: value)
+                }
+                .clipShape(Capsule())
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension Conference {
+    /// One line on what is happening or went wrong; nil for a meeting with a finished transcript.
+    @MainActor func statusText(_ activity: ConferenceController.Activity?) -> String? {
+        switch activity {
+        case .waiting:                    return L10n.text("Waiting to be transcribed")
+        case .preparing:                  return L10n.text("Loading the speech model…")
+        case .transcribing(let progress): return L10n.text("Transcribing · \(Int(progress * 100))%")
+        case nil: break
+        }
+        switch status {
+        case .finished:          return transcript.isEmpty ? L10n.text("Not transcribed yet") : nil
+        case .pending, .resumed: return L10n.text("Not transcribed yet")
+        case .interrupted:       return L10n.text("Transcription was interrupted")
+        case .failed:            return L10n.text("Couldn't transcribe")
+        case .noSpeech:          return L10n.text("No speech was found")
+        case .noAudio:           return L10n.text("Recorded without sound")
         }
     }
 }
 
 private struct ConferenceRow: View {
     let conference: Conference
+    @Environment(ConferenceController.self) private var controller
 
     var body: some View {
+        let activity = controller.activities[conference.id]
         VStack(alignment: .leading, spacing: 3) {
-            Text(conference.title.isEmpty ? "Conference" : conference.title)
+            Text(conference.title.isEmpty ? L10n.text("Meeting") : conference.title)
                 .font(.body.weight(.semibold)).foregroundStyle(Theme.primaryText).lineLimit(1)
-            Text(conference.transcript.isEmpty ? "Transcribing…" : conference.transcript)
-                .font(.callout).foregroundStyle(Theme.secondaryText).lineLimit(2)
+            if let status = conference.statusText(activity) {
+                HStack(spacing: 6) {
+                    if activity == nil { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger) }
+                    Text(status).foregroundStyle(activity == nil ? Theme.danger : Theme.accent).monospacedDigit()
+                }
+                .font(.callout)
+            } else {
+                Text(SpeakerNames.readable(conference)).font(.callout).foregroundStyle(Theme.secondaryText).lineLimit(2)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 6)
@@ -126,13 +227,14 @@ private struct ConferenceDetail: View {
     private enum AudioVersion: String, CaseIterable, Identifiable {
         case original, cleaned
         var id: Self { self }
-        var title: String { self == .original ? "Original" : "Echo cleaned" }
+        var title: LocalizedStringKey { self == .original ? "Original" : "Echo cleaned" }
     }
 
     @Bindable var conference: Conference
     let onDelete: () -> Void
     @Environment(\.modelContext) private var modelContext
     @Environment(EchoCleaningStore.self) private var echoCleaningStore
+    @Environment(ConferenceController.self) private var controller
     @State private var isEditingTitle = false
     @State private var draftTitle = ""
     @State private var isRenamingSpeakers = false
@@ -151,23 +253,18 @@ private struct ConferenceDetail: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
                             if isEditingTitle {
-                                TextField("Conference", text: $draftTitle)
+                                TextField("Meeting", text: $draftTitle)
                                     .textFieldStyle(.roundedBorder)
                                     .font(.title2.weight(.semibold))
                                     .foregroundStyle(Theme.primaryText)
                                     .focused($titleFocused)
                                     .onSubmit(commitTitle)
-                                Button(action: commitTitle) {
-                                    Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(Theme.accent)
-                                }
-                                .buttonStyle(.borderless).help("Done")
+                                Button("Done", action: commitTitle).buttonStyle(.whisp(.link))
                             } else {
-                                Text(conference.title.isEmpty ? "Conference" : conference.title)
+                                Text(conference.title.isEmpty ? L10n.text("Meeting") : conference.title)
                                     .font(.title2.weight(.semibold)).foregroundStyle(Theme.primaryText)
-                                Button { draftTitle = conference.title; isEditingTitle = true } label: {
-                                    Image(systemName: "pencil").font(.body).foregroundStyle(Theme.secondaryText)
-                                }
-                                .buttonStyle(.borderless).help("Rename")
+                                Button("Rename", systemImage: "pencil") { draftTitle = conference.title; isEditingTitle = true }
+                                    .labelStyle(.iconOnly).buttonStyle(.whisp(.quiet)).help("Rename")
                             }
                         }
                         HStack(spacing: 6) {
@@ -178,17 +275,19 @@ private struct ConferenceDetail: View {
                     }
                     Spacer()
                     if !conference.transcript.isEmpty {
-                        Button(action: copyTranscript) { Image(systemName: "doc.on.doc").font(.body) }
-                            .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText)
+                        Button("Copy transcript", systemImage: "doc.on.doc", action: copyTranscript)
                             .help("Copy transcript")
-                        Button(action: saveTranscript) { Image(systemName: "square.and.arrow.down").font(.body) }
-                            .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText)
+                        Button("Save transcript", systemImage: "square.and.arrow.down", action: saveTranscript)
                             .help("Save transcript as Markdown or plain text")
+                        Button("Transcribe again", systemImage: "arrow.clockwise") { controller.transcribe(conference) }
+                            .help("Transcribe again with the current settings")
+                            .disabled(controller.activities[conference.id] != nil || !audioExists)
                     }
-                    Button(action: onDelete) { Image(systemName: "trash").font(.body) }
-                        .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText)
+                    Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
                         .help("Delete")
                 }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.whisp(.quiet))
                 .onChange(of: isEditingTitle) { _, editing in titleFocused = editing }
                 .onChange(of: titleFocused) { _, focused in if !focused && isEditingTitle { commitTitle() } }
                 .onDisappear { if isEditingTitle { commitTitle() } }
@@ -212,14 +311,16 @@ private struct ConferenceDetail: View {
                         HStack(spacing: 8) {
                             Button(action: cleanEcho) {
                                 if isCleaningEcho {
-                                    ProgressView().controlSize(.small)
-                                    Text("Cleaning echo…")
+                                    HStack(spacing: 6) {
+                                        ProgressView().controlSize(.small)
+                                        Text("Cleaning echo…")
+                                    }
                                 } else {
                                     Label(cleanedAudioExists ? "Clean audio again" : "Clean Audio Echo",
                                           systemImage: "waveform")
                                 }
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.whisp())
                             .disabled(isCleaningEcho)
 
                             Text("Audio only · transcript stays unchanged · original is kept")
@@ -230,21 +331,21 @@ private struct ConferenceDetail: View {
                         if let echoCleaningError {
                             Text(echoCleaningError)
                                 .font(.subheadline)
-                                .foregroundStyle(Theme.secondaryText)
+                                .foregroundStyle(Theme.danger)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                } else {
+                    Text("The recording is missing from this Mac.").font(.callout).foregroundStyle(Theme.secondaryText)
                 }
 
-                if conference.transcript.isEmpty {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Transcribing…").font(.body).foregroundStyle(Theme.secondaryText)
-                    }
-                } else {
+                statusBlock
+
+                if !conference.transcript.isEmpty {
                     speakersSection
-                    TranscriptSummaryView(transcript: conference.transcript, summary: $conference.summary) {
-                        try? modelContext.save()
+                    if controller.activities[conference.id] == nil {
+                        TranscriptSummaryView(id: conference.id, transcript: SpeakerNames.readable(conference),
+                                              summary: conference.summary, save: saveSummary)
                     }
                     DiarizedTranscript(text: conference.transcript, names: SpeakerNames.decode(conference.speakerNames))
                 }
@@ -260,6 +361,53 @@ private struct ConferenceDetail: View {
         }
     }
 
+    /// Progress, or what went wrong and how to get the transcript after all.
+    @ViewBuilder private var statusBlock: some View {
+        let activity = controller.activities[conference.id]
+        if let activity {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(conference.statusText(activity) ?? "").font(.callout.monospacedDigit()).foregroundStyle(Theme.secondaryText)
+                if case .transcribing(let progress) = activity {
+                    ProgressView(value: min(1, progress)).tint(Theme.accent)
+                } else {
+                    ProgressView().progressViewStyle(.linear).tint(Theme.accent)
+                }
+            }
+        } else {
+            let notes = conference.statusDetail.split(separator: "\n").map(String.init)
+            if let status = conference.statusText(nil) {
+                HStack(spacing: 10) {
+                    Label(status, systemImage: "exclamationmark.triangle.fill").font(.body.weight(.medium)).foregroundStyle(Theme.danger)
+                    if audioExists, conference.status != .noAudio {
+                        Button("Transcribe") { controller.transcribe(conference) }.buttonStyle(.whisp(.prominent))
+                    }
+                }
+            }
+            if conference.status == .noAudio {
+                Text("Neither your microphone nor the Mac's sound was captured. Check Microphone and Screen & System Audio Recording in System Settings → Privacy & Security, then restart whisp.")
+                    .font(.callout).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(notes, id: \.self) { note in
+                Label(LocalizedStringKey(note), systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var audioExists: Bool {
+        conference.audioURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+    }
+
+    /// Runs when the summary is ready, possibly long after this page is gone.
+    private var saveSummary: @MainActor (String) throws -> Void {
+        let id = conference.id, context = modelContext
+        return { summary in
+            let meeting = try context.fetch(FetchDescriptor<Conference>(predicate: #Predicate { $0.id == id })).first
+            meeting?.summary = summary
+            try context.save()
+        }
+    }
+
     /// Speaker rename — collapsed behind a small button; the form opens on demand (diarized only).
     @ViewBuilder private var speakersSection: some View {
         let labels = SpeakerNames.labels(in: conference.transcript)
@@ -270,13 +418,11 @@ private struct ConferenceDetail: View {
                         Image(systemName: "person.crop.circle").font(.body).foregroundStyle(Theme.accent)
                         Text("Speakers").font(.title3.weight(.semibold)).foregroundStyle(Theme.primaryText)
                         Spacer()
-                        Button("Done", action: commitSpeakerNames)
-                            .font(.callout.weight(.medium)).foregroundStyle(Theme.accent)
-                            .buttonStyle(.borderless)
+                        Button("Done", action: commitSpeakerNames).font(.callout).buttonStyle(.whisp(.link))
                     }
                     ForEach(labels, id: \.self) { label in
                         HStack(spacing: 10) {
-                            Text(label).font(.body).foregroundStyle(Theme.secondaryText)
+                            Text(SpeakerNames.display(label)).font(.body).foregroundStyle(Theme.secondaryText)
                                 .frame(width: 110, alignment: .leading)
                             TextField("Name", text: nameBinding(for: label))
                                 .textFieldStyle(.roundedBorder).font(.body).foregroundStyle(Theme.primaryText)
@@ -291,10 +437,9 @@ private struct ConferenceDetail: View {
                     draftNames = SpeakerNames.decode(conference.speakerNames)
                     withAnimation(.easeOut(duration: 0.15)) { isRenamingSpeakers = true }
                 } label: {
-                    Label("Rename speakers", systemImage: "person.crop.circle")
-                        .font(.callout.weight(.medium)).foregroundStyle(Theme.accent)
+                    Label("Rename speakers", systemImage: "person.crop.circle").font(.callout)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.whisp(.link))
             }
         }
     }
@@ -311,7 +456,7 @@ private struct ConferenceDetail: View {
             if !trimmed.isEmpty { map[label] = trimmed }
         }
         conference.speakerNames = SpeakerNames.encode(map)
-        try? modelContext.save()
+        modelContext.saveOrWarn()
         withAnimation(.easeOut(duration: 0.15)) { isRenamingSpeakers = false }
     }
 
@@ -319,7 +464,7 @@ private struct ConferenceDetail: View {
         guard isEditingTitle else { return }
         conference.title = draftTitle
         isEditingTitle = false
-        try? modelContext.save()
+        modelContext.saveOrWarn()
     }
 
     private var cleanedAudioExists: Bool {
@@ -344,14 +489,13 @@ private struct ConferenceDetail: View {
     private var durationText: String {
         let total = conference.durationMs / 1000
         let minutes = total / 60, seconds = total % 60
-        return minutes > 0 ? "\(minutes) min \(seconds) s" : "\(seconds) s"
+        return minutes > 0 ? L10n.text("\(minutes) min \(seconds) s") : L10n.text("\(seconds) s")
     }
 
     /// Copies what the .txt export writes: the record's current title, its metadata, and the
     /// transcript with the speaker names as renamed.
     private func copyTranscript() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(plainTextExport, forType: .string)
+        Feedback.shared.copy(plainTextExport, confirmation: L10n.text("Transcript copied"))
     }
 
     /// Saves the transcript to disk. The save panel offers Markdown and plain text; the extension of
@@ -360,25 +504,24 @@ private struct ConferenceDetail: View {
     private func saveTranscript() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText, .plainText]
-        panel.title = "Save Transcript"
-        panel.prompt = "Save"
-        panel.nameFieldLabel = "Save as:"
         panel.canCreateDirectories = true
         // Pre-filled with the record's current title — editable, so the file can be named anything.
         panel.nameFieldStringValue = Self.exportFileName(conference.title) + ".md"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let text = url.pathExtension.lowercased() == "txt" ? plainTextExport : markdownExport
-        try? text.write(to: url, atomically: true, encoding: .utf8)
+        Feedback.shared.perform(success: L10n.text("Transcript saved"), failure: L10n.text("Couldn't save the transcript.")) {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
     }
 
     private var markdownExport: String {
         let names = SpeakerNames.decode(conference.speakerNames)
-        var out = ["# \(conference.title.isEmpty ? "Conference" : conference.title)", "", metaLine]
-        if !conference.summary.isEmpty { out += ["", "## Summary", "", conference.summary] }
-        out += ["", "## Transcript", ""]
+        var out = ["# \(conference.title.isEmpty ? L10n.text("Meeting") : conference.title)", "", metaLine]
+        if !conference.summary.isEmpty { out += ["", "## \(L10n.text("Summary"))", "", conference.summary] }
+        out += ["", "## \(L10n.text("Transcript"))", ""]
         for line in conference.transcript.split(separator: "\n").map(String.init) {
             if let turn = SpeakerNames.speakerLine(line) {
-                out.append("**\(names[turn.speaker] ?? turn.speaker):** \(turn.text)")
+                out.append("**\(SpeakerNames.display(turn.speaker, names)):** \(turn.text)")
             } else {
                 out.append(line)
             }
@@ -389,12 +532,12 @@ private struct ConferenceDetail: View {
 
     private var plainTextExport: String {
         let names = SpeakerNames.decode(conference.speakerNames)
-        var out = [conference.title.isEmpty ? "Conference" : conference.title, metaLine]
-        if !conference.summary.isEmpty { out += ["", "Summary", "-------", conference.summary] }
-        out += ["", "Transcript", "----------"]
+        var out = [conference.title.isEmpty ? L10n.text("Meeting") : conference.title, metaLine]
+        if !conference.summary.isEmpty { out += ["", L10n.text("Summary"), "-------", conference.summary] }
+        out += ["", L10n.text("Transcript"), "----------"]
         for line in conference.transcript.split(separator: "\n").map(String.init) {
             if let turn = SpeakerNames.speakerLine(line) {
-                out.append("\(names[turn.speaker] ?? turn.speaker): \(turn.text)")
+                out.append("\(SpeakerNames.display(turn.speaker, names)): \(turn.text)")
             } else {
                 out.append(line)
             }
@@ -403,14 +546,14 @@ private struct ConferenceDetail: View {
     }
 
     private var metaLine: String {
-        let date = conference.createdAt.formatted(date: .abbreviated, time: .shortened)
+        let date = conference.createdAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.locale))
         return conference.durationMs > 0 ? "\(date) · \(durationText)" : date
     }
 
     /// Finder-safe base name: the title minus the separators macOS mangles in file names.
     private static func exportFileName(_ title: String) -> String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = trimmed.isEmpty ? "Conference" : trimmed
+        let base = trimmed.isEmpty ? L10n.text("Meeting") : trimmed
         return base.components(separatedBy: CharacterSet(charactersIn: "/:\\")).joined(separator: "-")
     }
 }
@@ -425,7 +568,7 @@ private struct DiarizedTranscript: View {
         VStack(alignment: .leading, spacing: 9) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 if let turn = Self.parse(line) {
-                    (Text((names[turn.speaker] ?? turn.speaker) + "  ")
+                    (Text((SpeakerNames.display(turn.speaker, names)) + "  ")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(speakerColor(turn.speaker))   // colour by original label (stable)
                      + Text(turn.text)
@@ -434,7 +577,7 @@ private struct DiarizedTranscript: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    Text(line)
+                    Text(line.hasPrefix("⚠️") ? L10n.key(line) : line)
                         .font(.body)
                         .foregroundStyle(Theme.secondaryText)
                         .textSelection(.enabled)
@@ -470,15 +613,24 @@ private struct ConferenceAudioPlayer: View {
     @State private var current: Double = 0
     @State private var duration: Double = 1
     @State private var scrubbing = false
+    @State private var failed = false
     private let tick = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
     var body: some View {
+        if failed {
+            Label("The recording can't be opened. The file is missing or damaged.", systemImage: "exclamationmark.triangle.fill")
+                .font(.callout).foregroundStyle(Theme.danger)
+        } else { transport }
+    }
+
+    private var transport: some View {
         HStack(spacing: 12) {
             Button(action: toggle) {
                 Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
                     .font(.largeTitle).foregroundStyle(Theme.accent)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.hover(99, outset: 3))
+            .accessibilityLabel(Text(isPlaying ? "Pause" : "Play"))
 
             Slider(value: $current, in: 0...max(duration, 0.1)) { editing in
                 scrubbing = editing
@@ -501,6 +653,7 @@ private struct ConferenceAudioPlayer: View {
 
     private func load() {
         player = try? AVAudioPlayer(contentsOf: url)
+        failed = player == nil
         player?.prepareToPlay()
         duration = max(player?.duration ?? 1, 0.1)
     }
@@ -537,6 +690,23 @@ enum SpeakerNames {
             if seen.insert(label).inserted { ordered.append(label) }
         }
         return ordered
+    }
+
+    /// Labels are stored as "Я" / "Собеседник 2" and shown in the interface language.
+    static func display(_ label: String, _ names: [String: String] = [:]) -> String {
+        if let name = names[label] { return name }
+        if label == "Я" { return L10n.text("Me") }
+        guard label.hasPrefix("Собеседник") else { return label }
+        guard let number = Int(label.dropFirst("Собеседник ".count)) else { return L10n.text("Participant") }
+        return L10n.text("Participant \(number)")
+    }
+
+    /// The transcript as it reads on screen.
+    static func readable(_ conference: Conference) -> String {
+        let names = decode(conference.speakerNames)
+        return conference.transcript.split(separator: "\n").map { line in
+            speakerLine(line).map { "\(display($0.speaker, names)): \($0.text)" } ?? String(line)
+        }.joined(separator: "\n")
     }
 
     static func decode(_ json: String) -> [String: String] {
@@ -608,7 +778,9 @@ final class EchoCleaningStore {
             } catch is CancellationError {
                 // Deleting the recording cancels silently.
             } catch {
-                if !Task.isCancelled { entries[id]?.errorMessage = error.localizedDescription }
+                Log.asr.error("echo cleaning failed: \(String(describing: error), privacy: .public)")
+                let reason = (error as? ConferenceEchoCleaningError ?? .processingFailed).localizedDescription
+                if !Task.isCancelled { entries[id]?.errorMessage = L10n.key(reason) }
             }
         }
     }

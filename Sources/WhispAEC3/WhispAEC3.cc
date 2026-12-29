@@ -68,10 +68,16 @@ bool whisp_aec3_process(WhispAEC3Processor* processor,
     capture_data[i] = std::clamp(capture[i], -1.0f, 1.0f) * 32767.0f;
   }
 
+  // AEC3 reads and writes the 16 kHz bands, not the full-band samples. Above 16 kHz the bands only
+  // exist after an explicit split, and the result only reaches the full band after a merge.
+  const bool banded = processor->sample_rate_hz > 16000;
+  if (banded) processor->render_buffer.SplitIntoFrequencyBands();
   processor->echo_control->AnalyzeRender(&processor->render_buffer);
   processor->echo_control->AnalyzeCapture(&processor->capture_buffer);
+  if (banded) processor->capture_buffer.SplitIntoFrequencyBands();
   processor->echo_control->ProcessCapture(&processor->capture_buffer,
                                           /*level_change=*/false);
+  if (banded) processor->capture_buffer.MergeFrequencyBands();
 
   const float* cleaned = processor->capture_buffer.channels_const()[0];
   for (size_t i = 0; i < sample_count; ++i) {

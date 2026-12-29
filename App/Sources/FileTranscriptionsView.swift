@@ -9,6 +9,10 @@ import WhispCore
 /// detail (rename, transcript, attached file) on the right.
 struct FileTranscriptionsView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(FileQueueModel.self) private var queue
+    @Environment(SummaryStore.self) private var summaryStore
+    @State private var pendingDeletion: FileTranscription?
+    @State private var dropTargeted = false
     @Query(sort: \FileTranscription.createdAt, order: .reverse) private var files: [FileTranscription]
     @State private var selection: UUID?
     @State private var searchText = ""
@@ -17,19 +21,57 @@ struct FileTranscriptionsView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            list.frame(width: 300)
+            VStack(spacing: 0) {
+                VStack(spacing: 10) {
+                    Button { queue.pickFiles() } label: {
+                        Label("Add file", systemImage: "plus").frame(maxWidth: .infinity, minHeight: 32)
+                    }
+                    .buttonStyle(.whisp(.prominent))
+                    if !queue.jobs.isEmpty {
+                        ViewThatFits(in: .vertical) {
+                            FileJobsList()
+                            ScrollView { FileJobsList() }
+                        }
+                        .frame(maxHeight: 280)
+                        .fixedSize(horizontal: false, vertical: queue.jobs.count < 4)
+                    }
+                }
+                .padding(12)
+                list
+            }
+            .frame(width: 300)
             Divider()
             detail.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Theme.windowBG)
         .searchable(text: $searchText, prompt: "Search")
-        .onAppear { if selection == nil { selection = files.first?.id } }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.accent, lineWidth: 2).padding(6).allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { queue.enqueue($0); return true }
+        .onAppear { if !showRequested(), selection == nil { selection = files.first?.id } }
+        .onChange(of: queue.requestedRecordID) { showRequested() }
         .onChange(of: filtered.map(\.id)) { _, ids in
             if let selection, !ids.contains(selection) { self.selection = nil }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .whispOpenFiles)) { note in
-            if let id = note.object as? UUID { searchText = ""; selection = id }
+        .confirmationDialog("Delete this transcription?", isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
+                            presenting: pendingDeletion) { file in
+            Button("Delete", role: .destructive) { delete(file) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("The transcript and whisp's copy of the file will be deleted. Your original file stays where it is.")
         }
+    }
+
+    /// Selects the record another section asked for ("Open" on a finished job).
+    @discardableResult private func showRequested() -> Bool {
+        guard let id = queue.requestedRecordID else { return false }
+        queue.requestedRecordID = nil
+        searchText = ""
+        selection = id
+        return true
     }
 
     private var filtered: [FileTranscription] {
@@ -53,6 +95,7 @@ struct FileTranscriptionsView: View {
                     ForEach(section.items) { file in
                         FileRow(file: file)
                             .tag(file.id)
+                            .selectableRow(selected: selection == file.id)
                     }
                 } header: {
                     if Calendar.current.isDateInToday(section.day) { Text("Today") }
@@ -69,7 +112,7 @@ struct FileTranscriptionsView: View {
                 ContentUnavailableView {
                     Label("No file transcriptions yet.", systemImage: "doc.text")
                 } description: {
-                    Text("Drop audio or video on Home to transcribe it.")
+                    Text("Drop audio or video here, or press Add file.")
                 }
             } else if filtered.isEmpty {
                 ContentUnavailableView("No search results", systemImage: "magnifyingglass",
@@ -80,7 +123,7 @@ struct FileTranscriptionsView: View {
 
     @ViewBuilder private var detail: some View {
         if let file = selected {
-            FileDetail(file: file) { delete(file) }.id(file.id)
+            FileDetail(file: file) { pendingDeletion = file }.id(file.id)
         } else {
             Text("Select a transcription")
                 .font(.title3).foregroundStyle(Theme.secondaryText)
@@ -89,10 +132,11 @@ struct FileTranscriptionsView: View {
     }
 
     private func delete(_ file: FileTranscription) {
+        summaryStore.remove(file.id)
         if let url = file.fileURL { try? FileManager.default.removeItem(at: url) }
         let nextID = filtered.first { $0.id != file.id }?.id
         modelContext.delete(file)
-        try? modelContext.save()
+        modelContext.saveOrWarn()
         selection = nextID
     }
 }
@@ -117,12 +161,14 @@ private struct FileDetail: View {
     let onDelete: () -> Void
     @Environment(\.modelContext) private var modelContext
     @Environment(FileQueueModel.self) private var fileQueue
-    @State private var reprocessingQueued = false
     @State private var player: AVPlayer?
     @State private var turns: [FileTranscriptTurn] = []
+    /// Decoded once: looking a name up in the record parses the whole transcript.
+    @State private var speakerNames: [String: String] = [:]
     @State private var editingSpeaker: String?
     @State private var speakerName = ""
     @State private var errorMessage: String?
+    @State private var confirmingRemoval = false
     @State private var isEditingTitle = false
     @State private var draftTitle = ""
     @FocusState private var titleFocused: Bool
@@ -132,21 +178,16 @@ private struct FileDetail: View {
             VStack(alignment: .leading, spacing: 16) {
                 header
                 attachedFile
-                if reprocessingQueued {
-                    Text("Добавлено в очередь. Прогресс — на Home; результат появится отдельной записью в Files.")
-                        .font(.callout).foregroundStyle(Theme.secondaryText)
-                }
                 if let player { FileAudioPlayer(player: player).frame(height: 160) }
                 if file.fileURL == nil {
-                    Text("Оригинал удалён: воспроизведение и повторная обработка недоступны.")
+                    Text("The attached file was removed, so it can't be played or processed again.")
                         .font(.callout).foregroundStyle(Theme.secondaryText)
                 }
                 if file.transcript.isEmpty {
                     Text("No transcript.").font(.body).foregroundStyle(Theme.secondaryText)
                 } else {
-                    TranscriptSummaryView(transcript: file.transcript, summary: $file.summary) {
-                        try? modelContext.save()
-                    }
+                    TranscriptSummaryView(id: file.id, transcript: (try? file.dialogueText(label: Self.label)) ?? file.transcript,
+                                          summary: file.summary, save: saveSummary)
                     if turns.isEmpty {
                         Text(file.transcript).textSelection(.enabled)
                             .font(.title3).foregroundStyle(Theme.primaryText)
@@ -158,11 +199,11 @@ private struct FileDetail: View {
                                         player?.seek(to: CMTime(seconds: turn.start, preferredTimescale: 600),
                                                      toleranceBefore: .zero, toleranceAfter: .zero)
                                         player?.play()
-                                    }.disabled(player == nil)
-                                    Button((try? file.speakerDisplayName(turn.speakerID)) ?? turn.speakerID) {
+                                    }.buttonStyle(.whisp(.link)).monospacedDigit().disabled(player == nil).help("Play from here")
+                                    Button(speakerNames[turn.speakerID] ?? turn.speakerID) {
                                         editingSpeaker = turn.speakerID
-                                        speakerName = (try? file.speakerDisplayName(turn.speakerID)) ?? ""
-                                    }.buttonStyle(.borderless).help("Переименовать спикера")
+                                        speakerName = speakerNames[turn.speakerID] ?? ""
+                                    }.buttonStyle(.whisp(.link)).help("Rename speaker")
                                 }
                                 Text(turn.text).textSelection(.enabled).font(.title3)
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
@@ -177,23 +218,35 @@ private struct FileDetail: View {
         .scrollContentBackground(.hidden)
         .background(Theme.windowBG)
         .onAppear {
-            do { turns = try file.transcriptTurns() } catch { errorMessage = error.localizedDescription }
+            do { turns = try file.transcriptTurns(); speakerNames = try file.speakerDisplayNames(label: Self.label) } catch { errorMessage = error.localizedDescription }
             if let url = file.fileURL, FileManager.default.fileExists(atPath: url.path) { player = AVPlayer(url: url) }
         }
         .onDisappear { player?.pause(); player = nil }
-        .alert("Имя спикера", isPresented: Binding(get: { editingSpeaker != nil }, set: { if !$0 { editingSpeaker = nil } })) {
-            TextField("Имя", text: $speakerName)
-            Button("Сохранить") {
+        .alert("Speaker name", isPresented: Binding(get: { editingSpeaker != nil }, set: { if !$0 { editingSpeaker = nil } })) {
+            TextField("Name", text: $speakerName)
+            Button("Save") {
                 guard let id = editingSpeaker else { return }
-                do { try file.renameSpeaker(id, to: speakerName); try modelContext.save() }
+                do { try file.renameSpeaker(id, to: speakerName); try modelContext.save(); speakerNames = try file.speakerDisplayNames(label: Self.label) }
                 catch { errorMessage = error.localizedDescription }
                 editingSpeaker = nil
             }
-            Button("Отмена", role: .cancel) { editingSpeaker = nil }
+            Button("Cancel", role: .cancel) { editingSpeaker = nil }
         }
-        .alert("Не удалось выполнить действие", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert("That didn't work", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK") { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
+    }
+
+    private static func label(_ number: Int) -> String { L10n.text("Speaker \(number)") }
+
+    /// Runs when the summary is ready, possibly long after this page is gone.
+    private var saveSummary: @MainActor (String) throws -> Void {
+        let id = file.id, context = modelContext
+        return { summary in
+            let record = try context.fetch(FetchDescriptor<FileTranscription>(predicate: #Predicate { $0.id == id })).first
+            record?.summary = summary
+            try context.save()
+        }
     }
 
     private var header: some View {
@@ -206,17 +259,12 @@ private struct FileDetail: View {
                             .font(.title2.weight(.semibold)).foregroundStyle(Theme.primaryText)
                             .focused($titleFocused)
                             .onSubmit(commitTitle)
-                        Button(action: commitTitle) {
-                            Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(Theme.accent)
-                        }
-                        .buttonStyle(.borderless).help("Done")
+                        Button("Done", action: commitTitle).buttonStyle(.whisp(.link))
                     } else {
                         Text(file.title.isEmpty ? file.originalName : file.title)
                             .font(.title2.weight(.semibold)).foregroundStyle(Theme.primaryText)
-                        Button { draftTitle = file.title; isEditingTitle = true } label: {
-                            Image(systemName: "pencil").font(.body).foregroundStyle(Theme.secondaryText)
-                        }
-                        .buttonStyle(.borderless).help("Rename")
+                        Button("Rename", systemImage: "pencil") { draftTitle = file.title; isEditingTitle = true }
+                            .help("Rename")
                     }
                 }
                 Text(file.createdAt, format: .dateTime.day().month().year().hour().minute())
@@ -224,15 +272,16 @@ private struct FileDetail: View {
             }
             Spacer()
             if !file.transcript.isEmpty {
-                Button("Экспорт") { exportTranscript() }.buttonStyle(.borderless)
-                Button(action: copyTranscript) { Image(systemName: "doc.on.doc").font(.body) }
-                    .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText)
+                Button("Copy transcript", systemImage: "doc.on.doc", action: copyTranscript)
                     .help("Copy transcript")
+                Button("Save transcript", systemImage: "square.and.arrow.down", action: exportTranscript)
+                    .help("Save transcript as plain text")
             }
-            Button(action: onDelete) { Image(systemName: "trash").font(.body) }
-                .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText)
+            Button("Delete transcription", systemImage: "trash", role: .destructive, action: onDelete)
                 .help("Delete transcription")
         }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.whisp(.quiet))
         .onChange(of: isEditingTitle) { _, editing in titleFocused = editing }
         .onChange(of: titleFocused) { _, focused in if !focused && isEditingTitle { commitTitle() } }
         .onDisappear { if isEditingTitle { commitTitle() } }
@@ -244,17 +293,21 @@ private struct FileDetail: View {
                 Image(systemName: "paperclip").font(.body).foregroundStyle(Theme.secondaryText)
                 Text(file.originalName).font(.body).foregroundStyle(Theme.primaryText).lineLimit(1)
                 Spacer()
-                Button("Разделить по спикерам") {
-                    fileQueue.enqueue([url], mode: .speakers)
-                    reprocessingQueued = true
-
-                }.disabled(reprocessingQueued).help("Создать отдельную расшифровку, сохранив текущую запись и оригинал")
-                Button("Open") { NSWorkspace.shared.open(url) }
-                    .buttonStyle(.borderless).font(.callout.weight(.medium)).foregroundStyle(Theme.accent)
-                Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                    .buttonStyle(.borderless).font(.callout.weight(.medium)).foregroundStyle(Theme.secondaryText)
-                Button { removeFile(url) } label: { Image(systemName: "xmark.circle").font(.body) }
-                    .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText).help("Remove attached file")
+                Button("Split by speaker") { fileQueue.reprocessBySpeaker(url, name: file.originalName) }
+                    .buttonStyle(.whisp())
+                    .disabled(fileQueue.jobs.contains { $0.url == url && !$0.isFinished })
+                    .help("Makes a separate transcript and keeps this one")
+                Button("Open") { NSWorkspace.shared.open(url) }.buttonStyle(.whisp(.link))
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(.whisp(.link))
+                Button("Remove attached file", systemImage: "xmark") { confirmingRemoval = true }
+                    .labelStyle(.iconOnly).buttonStyle(.whisp(.quiet)).help("Remove attached file")
+            }
+            .font(.callout)
+            .confirmationDialog("Remove the attached file?", isPresented: $confirmingRemoval) {
+                Button("Remove", role: .destructive) { removeFile(url) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("whisp's copy will be deleted; the transcript stays.")
             }
         } else if !file.storedFileName.isEmpty {
             // Stored name set but file missing on disk.
@@ -266,24 +319,23 @@ private struct FileDetail: View {
         guard isEditingTitle else { return }
         file.title = draftTitle
         isEditingTitle = false
-        try? modelContext.save()
+        modelContext.saveOrWarn()
     }
 
     private func copyTranscript() {
         do {
-            let text = try file.dialogueText()
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            Feedback.shared.copy(try file.dialogueText(label: Self.label), confirmation: L10n.text("Transcript copied"))
         } catch { errorMessage = error.localizedDescription }
     }
 
     private func exportTranscript() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.plainText]
-        panel.nameFieldStringValue = "\(file.title.isEmpty ? "Transcript" : file.title).txt"
+        panel.nameFieldStringValue = "\(file.title.isEmpty ? L10n.text("Transcript") : file.title).txt"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try file.dialogueText().write(to: url, atomically: true, encoding: .utf8) }
-        catch { errorMessage = error.localizedDescription }
+        Feedback.shared.perform(success: L10n.text("Transcript saved"), failure: L10n.text("Couldn't save the transcript.")) {
+            try file.dialogueText(label: Self.label).write(to: url, atomically: true, encoding: .utf8)
+        }
     }
 
     private func removeFile(_ url: URL) {
@@ -291,7 +343,7 @@ private struct FileDetail: View {
         player = nil
         try? FileManager.default.removeItem(at: url)
         file.storedFileName = ""
-        try? modelContext.save()
+        modelContext.saveOrWarn()
     }
 }
 

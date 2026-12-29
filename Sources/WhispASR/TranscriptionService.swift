@@ -90,3 +90,17 @@ public protocol TranscriptionService: Sendable {
     /// Batch path for the file-transcription queue.
     func transcribeFile(_ url: URL, options: TranscriptionOptions) async throws -> TranscriptionResult
 }
+
+extension TranscriptionService {
+    /// Decodes one piece of 16 kHz mono audio.
+    public func recognize(_ samples: [Float], options: TranscriptionOptions) async throws -> String {
+        let (audio, continuation) = AudioStream.makeStream()
+        continuation.yield(AudioChunk(samples: samples, sampleRate: 16_000))
+        continuation.finish()
+        var text = ""
+        for try await event in stream(audio, options: options) {
+            if case .final(let result) = event { text = result.text }
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

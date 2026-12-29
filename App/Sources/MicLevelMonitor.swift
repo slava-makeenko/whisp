@@ -20,6 +20,10 @@ final class MicLevelMonitor {
     func start() {
         guard !running else { return }
         errorMessage = nil
+        guard ![.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: .audio)) else {
+            errorMessage = "Microphone access is off in System Settings → Privacy & Security."
+            return
+        }
         let engine = AVAudioEngine()
         let input = engine.inputNode
 
@@ -70,7 +74,7 @@ final class MicLevelMonitor {
             input.removeTap(onBus: 0)
             cont.finish()
             continuation = nil
-            errorMessage = error.localizedDescription
+            errorMessage = "Microphone is unavailable."
         }
     }
 

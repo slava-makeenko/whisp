@@ -11,9 +11,10 @@ import WhispASR
 /// The Settings section of the main window: a tab per category, each a card form.
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(DictationController.self) private var controller
     @EnvironmentObject private var updater: UpdaterController
+    @Environment(AppRuntime.self) private var runtime
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.openWindow) private var openWindow
     @Query(sort: \DictionaryEntry.term) private var entries: [DictionaryEntry]
     @State private var newTerm = ""
     @State private var newReplacement = ""
@@ -50,7 +51,7 @@ struct SettingsView: View {
     @State private var apiKey = ""
     @State private var licenseKey = ""
     @State private var testing = false
-    @State private var testMessage: String?
+    @State private var testMessage: String?   // already translated
     @State private var testOK = false
     @State private var customModelMode = false
 
@@ -109,9 +110,8 @@ struct SettingsView: View {
                     .foregroundStyle(selected ? Theme.accent : Theme.secondaryText)
                     .frame(width: 86, height: 54)
                     .background(Theme.accent.opacity(selected ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hover(14))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -157,7 +157,7 @@ struct SettingsView: View {
                             .buttonStyle(.whisp(.prominent))
                         }
                         if let error = micLevel.errorMessage {
-                            Text(error).font(.caption).foregroundStyle(.red)
+                            Text(LocalizedStringKey(error)).font(.caption).foregroundStyle(Theme.danger)
                         }
                     }
                 } label: {
@@ -188,15 +188,15 @@ struct SettingsView: View {
                                 .foregroundStyle(conferenceMode == mode.rawValue ? Theme.accent : Theme.secondaryText)
                                 .padding(.top, 1)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(mode.title).font(.headline).foregroundStyle(.primary)
-                                Text(mode.hint).font(.callout).foregroundStyle(Theme.secondaryText)
+                                Text(LocalizedStringKey(mode.title)).font(.headline).foregroundStyle(.primary)
+                                Text(LocalizedStringKey(mode.hint)).font(.callout).foregroundStyle(Theme.secondaryText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 0)
                         }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hover(8, outset: 6))
+                    .accessibilityAddTraits(conferenceMode == mode.rawValue ? .isSelected : [])
                 }
             } header: {
                 Text("Meeting transcription")
@@ -247,19 +247,24 @@ struct SettingsView: View {
                     } label: {
                         Text("Shortcut")
                         Text("Or tap a single modifier (🌐 ⌃ ⌥ ⌘).")
+                        shortcutProblem(.dictation)
                     }
+                } else if runtime.shortcutProblems[.dictation] != nil {
+                    shortcutProblem(.dictation)
                 }
                 LabeledContent {
                     ShortcutField(keyCode: $conferenceHotkeyKeyCode, modifiers: $conferenceHotkeyModifiers)
                 } label: {
                     Text("Meeting hotkey")
                     Text("Start/stop recording a meeting (mic + system audio).")
+                    shortcutProblem(.meeting)
                 }
                 LabeledContent {
                     ShortcutField(keyCode: $filePickerHotkeyKeyCode, modifiers: $filePickerHotkeyModifiers)
                 } label: {
                     Text("Attach file hotkey")
                     Text("Open Finder to pick an audio/video file to transcribe.")
+                    shortcutProblem(.file)
                 }
                 Picker(selection: $transcriptionEngine) {
                     Text("Auto (best available)").tag("auto")
@@ -271,6 +276,7 @@ struct SettingsView: View {
                     Text("On-device speech-recognition model.")
                 }
                 .pickerStyle(.menu)
+                engineRow
                 LabeledContent {
                     languagesMenu
                 } label: {
@@ -317,6 +323,40 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder private func shortcutProblem(_ shortcut: AppRuntime.Shortcut) -> some View {
+        if let problem = runtime.shortcutProblems[shortcut] {
+            Text(LocalizedStringKey(problem)).foregroundStyle(Theme.danger)
+        }
+    }
+
+    /// Whether the chosen engine is actually usable: switching may start a long model download.
+    @ViewBuilder private var engineRow: some View {
+        switch controller.engineStatus {
+        case .loading:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Loading the speech model. The first time it is downloaded, which can take a few minutes.")
+                    .font(.subheadline).foregroundStyle(Theme.secondaryText)
+            }
+        case .failed(let reason):
+            HStack(spacing: 8) {
+                Label(LocalizedStringKey(reason), systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline).foregroundStyle(Theme.danger)
+                Spacer()
+                Button("Retry") { runtime.loadEngine() }.buttonStyle(.whisp())
+            }
+        case .ready(let id) where transcriptionEngine != "auto" && transcriptionEngine != id.rawValue:
+            HStack(spacing: 8) {
+                Label("\(HistoryView.engineName(transcriptionEngine)) couldn't be loaded, so \(HistoryView.engineName(id.rawValue)) is used.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline).foregroundStyle(Theme.danger)
+                Spacer()
+                Button("Retry") { runtime.loadEngine() }.buttonStyle(.whisp())
+            }
+        case .unknown, .ready: EmptyView()
+        }
+    }
+
     private var languagesMenu: some View {
         Menu {
             ForEach(DictationLanguage.all) { language in
@@ -331,7 +371,7 @@ struct SettingsView: View {
             }
         }
         .menuStyle(.button)
-        .buttonStyle(.plain)
+        .buttonStyle(.hover(6, outset: 4))
         .menuIndicator(.hidden)
         .fixedSize()
     }
@@ -382,7 +422,7 @@ struct SettingsView: View {
                                     .foregroundStyle(.primary)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hover(12, outset: 6))
                         .help(palette.displayName)
                         .accessibilityLabel(palette.displayName)
                         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -440,7 +480,10 @@ struct SettingsView: View {
                     if apiKey.isEmpty { Text("Add an API key to use Cloud") }
                 }
                 LabeledContent {
-                    if cloudActive {
+                    if cloudActive, EnhancementHealth.shared.failure != nil {
+                        Label("Not working", systemImage: "exclamationmark.triangle.fill")
+                            .font(.body.weight(.medium)).foregroundStyle(Theme.danger)
+                    } else if cloudActive {
                         Label("Active", systemImage: "checkmark.circle.fill")
                             .font(.body.weight(.medium)).foregroundStyle(.green)
                     } else {
@@ -449,7 +492,9 @@ struct SettingsView: View {
                     }
                 } label: {
                     Text("Text enhancement")
-                    if cloudActive {
+                    if cloudActive, let failure = EnhancementHealth.shared.failure {
+                        Text("\(failure). Dictations are cleaned up on this Mac meanwhile.").foregroundStyle(Theme.danger)
+                    } else if cloudActive {
                         Text("Active — \(enhancementProvider.displayName) rewrites your transcribed text. Audio never leaves your Mac.")
                     } else {
                         Text("Local — whisp cleans up dictation on-device. Add a cloud key below for smarter formatting.")
@@ -480,7 +525,9 @@ struct SettingsView: View {
                     HStack(spacing: 8) {
                         SecureField("\(enhancementProvider.displayName) key", text: $apiKey)
                             .onChange(of: apiKey) { _, value in
-                                try? keychain.set(value.isEmpty ? nil : value, for: enhancementProvider.secretKey)
+                                do { try keychain.set(value.isEmpty ? nil : value, for: enhancementProvider.secretKey) }
+                                catch { Feedback.shared.toast(L10n.text("Couldn't save the key to the Keychain."), .warning) }
+                                EnhancementHealth.shared.succeeded()   // an old failure says nothing about a new key
                                 NotificationCenter.default.post(name: .whispCloudKeyChanged, object: nil)
                                 testMessage = nil; testOK = false   // stale result no longer applies
                             }
@@ -499,7 +546,7 @@ struct SettingsView: View {
                 } label: {
                     Text("API key")
                     if let testMessage {
-                        Text(LocalizedStringKey(testMessage))
+                        Text(testMessage).foregroundStyle(testOK ? Theme.secondaryText : Theme.danger)
                     }
                 }
                 if !apiKey.isEmpty {
@@ -574,14 +621,18 @@ struct SettingsView: View {
                         Spacer()
                         Button("Delete", systemImage: "trash") { deleteEntry(entry) }
                             .labelStyle(.iconOnly)
-                            .buttonStyle(.whisp(.icon))
+                            .buttonStyle(.whisp(.quiet)).help("Delete")
                     }
                 }
                 HStack(spacing: 8) {
                     TextField("Term", text: $newTerm).cardField(width: 200)
                     TextField("Replacement", text: $newReplacement).cardField(width: 200)
-                    Button("Add", action: addEntry).buttonStyle(.whisp(.prominent)).disabled(newTerm.isEmpty)
+                    Button("Add", action: addEntry).buttonStyle(.whisp(.prominent))
+                        .disabled(newTerm.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+                .onSubmit(addEntry)
+            } footer: {
+                Text("Replaces whole words in dictations, files and meetings. Without a replacement, whisp only learns to recognize the term.")
             }
         }
     }
@@ -591,8 +642,6 @@ struct SettingsView: View {
             Section {
                 LabeledContent {
                     Button("Show again") {
-                        openWindow(id: "main")
-                        NSApp.activate(ignoringOtherApps: true)
                         didOnboard = false
                     }.buttonStyle(.whisp())
                 } label: {
@@ -616,7 +665,9 @@ struct SettingsView: View {
             Section {
                 LabeledContent {
                     Button("Activate") {
-                        try? keychain.set(licenseKey.isEmpty ? nil : licenseKey, for: .licenseKey)
+                        Feedback.shared.perform(success: L10n.text("License key saved"), failure: L10n.text("Couldn't save the key to the Keychain.")) {
+                            try keychain.set(licenseKey, for: .licenseKey)
+                        }
                     }
                     .buttonStyle(.whisp(.prominent)).disabled(licenseKey.isEmpty)
                 } label: {
@@ -661,24 +712,17 @@ struct SettingsView: View {
         testMessage = nil
         defer { testing = false }
         do {
-            _ = try await URLSessionLLMEnhancer(apiKey: apiKey)
+            _ = try await URLSessionLLMEnhancer(apiKey: apiKey, timeout: 20)
                 .enhance("ping", prompt: "Reply with OK.",
                          provider: enhancementProvider.llmProvider(model: enhancementModel))
             testOK = true
-            testMessage = "Key works"
-        } catch let error as LLMError {
-            testOK = false
-            switch error {
-            case .badResponse(404):
-                testMessage = "Model or endpoint not found (HTTP 404). Check the Model selection; the provider may have retired it."
-            case .badResponse(401):
-                testMessage = "API key rejected (HTTP 401). Check your key."
-            case .badResponse(let code): testMessage = "HTTP \(code)"
-            case .emptyResponse:         testMessage = "Empty response"
-            }
+            testMessage = L10n.text("Key works")
+            EnhancementHealth.shared.succeeded()
         } catch {
             testOK = false
-            testMessage = error.localizedDescription
+            let reason = TextPipeline.reason(error, provider: enhancementProvider.displayName)
+            testMessage = reason + "."
+            EnhancementHealth.shared.failed(reason)
         }
     }
 
@@ -696,35 +740,74 @@ struct SettingsView: View {
     }
 
     private func addEntry() {
-        modelContext.insert(DictionaryEntry(term: newTerm, replacement: newReplacement))
-        try? modelContext.save()
+        let term = newTerm.trimmingCharacters(in: .whitespaces), replacement = newReplacement.trimmingCharacters(in: .whitespaces)
+        guard !term.isEmpty else { return }
+        if let existing = entries.first(where: { $0.term.caseInsensitiveCompare(term) == .orderedSame }) {
+            existing.replacement = replacement   // a second entry for the same term would never apply
+        } else {
+            modelContext.insert(DictionaryEntry(term: term, replacement: replacement))
+        }
+        modelContext.saveOrWarn()
         newTerm = ""
         newReplacement = ""
     }
 
     private func deleteEntry(_ entry: DictionaryEntry) {
         modelContext.delete(entry)
-        try? modelContext.save()
+        modelContext.saveOrWarn()
     }
 
+    /// Everything worth moving to another Mac. Devices, keys and the license stay behind.
+    private static let exportedPreferences = [
+        "dictationLanguages", "transcriptionEngine", "trimSilence", "autoStopOnSilence", "playSoundCues",
+        "hotkeyKeyCode", "hotkeyModifiers", "hotkeyMode", "conferenceHotkeyKeyCode", "conferenceHotkeyModifiers",
+        "filePickerHotkeyKeyCode", "filePickerHotkeyModifiers", "conferenceMode",
+        "enhancementStyle", "enhancementProvider", "enhancementModel", "enhancementPrompt", "enhancementAppRules",
+        "forceLocalEnhancement", "commandModeEnabled", ThemePalette.storageKey, "colorScheme", "appLanguage",
+    ]
+
     private func exportSettings() {
-        let backup = SettingsBackup(enhancementEnabled: currentStyle != .raw, defaultPrompt: enhancementPrompt)
-        guard let data = try? backup.exportJSON() else { return }
+        var preferences: [String: PreferenceValue] = [:]
+        for key in Self.exportedPreferences {
+            switch UserDefaults.standard.object(forKey: key) {
+            case let value as String: preferences[key] = .string(value)
+            case let value as NSNumber:
+                preferences[key] = CFGetTypeID(value) == CFBooleanGetTypeID() ? .bool(value.boolValue) : .int(value.intValue)
+            default: break
+            }
+        }
+        let backup = SettingsBackup(enhancementEnabled: currentStyle != .raw, defaultPrompt: enhancementPrompt, preferences: preferences)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "whisp-settings.json"
         panel.allowedContentTypes = [.json]
-        if panel.runModal() == .OK, let url = panel.url { try? data.write(to: url) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Feedback.shared.perform(success: L10n.text("Settings exported"), failure: L10n.text("Couldn't export the settings.")) {
+            try backup.exportJSON().write(to: url)
+        }
     }
 
     private func importSettings() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url,
-              let data = try? Data(contentsOf: url),
-              let backup = try? SettingsBackup.from(data) else { return }
-        enhancementStyle = backup.enhancementEnabled ? "auto" : "raw"
-        enhancementPrompt = backup.defaultPrompt
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let data = try? Data(contentsOf: url), let backup = try? SettingsBackup.from(data) else {
+            Feedback.shared.toast(L10n.text("This isn't a whisp settings file. Nothing was changed."), .warning)
+            return
+        }
+        if let preferences = backup.preferences {
+            for (key, value) in preferences where Self.exportedPreferences.contains(key) {
+                switch value {
+                case .bool(let value):   UserDefaults.standard.set(value, forKey: key)
+                case .int(let value):    UserDefaults.standard.set(value, forKey: key)
+                case .string(let value): UserDefaults.standard.set(value, forKey: key)
+                }
+            }
+        } else {   // backups from before 0.4.9 held only these two
+            enhancementStyle = backup.enhancementEnabled ? "auto" : "raw"
+            enhancementPrompt = backup.defaultPrompt
+        }
+        Feedback.shared.toast(L10n.text("Settings imported"))
     }
 }
 

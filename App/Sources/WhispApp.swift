@@ -19,33 +19,15 @@ struct WhispApp: App {
     @State private var modelStore = LocalModelStore()
     @State private var onboarding = OnboardingModel(permissions: SystemPermissions())
     @StateObject private var updaterController = UpdaterController()
-    /// Owned here so ⌘, can pick Settings even while the main window is closed.
-    @State private var section: RootView.Section? = .dashboard
+    @State private var runtime: AppRuntime
+    @State private var summaryStore = SummaryStore()
     @AppStorage("didOnboard") private var didOnboard = false
-    @AppStorage("dictationLanguages") private var dictationLanguages = "en-US"
-    @AppStorage("hotkeyKeyCode") private var hotkeyKeyCode = 49
-    @AppStorage("hotkeyModifiers") private var hotkeyModifiers = HotkeyModifiers.option.rawValue
-    @AppStorage("hotkeyMode") private var hotkeyMode = HotkeyMode.toggle
-    @AppStorage("conferenceHotkeyKeyCode") private var conferenceHotkeyKeyCode = 49
-    @AppStorage("conferenceHotkeyModifiers") private var conferenceHotkeyModifiers = HotkeyModifiers([.control, .option]).rawValue
-    @AppStorage("filePickerHotkeyKeyCode") private var filePickerHotkeyKeyCode = 31   // O
-    @AppStorage("filePickerHotkeyModifiers") private var filePickerHotkeyModifiers = HotkeyModifiers([.command, .option]).rawValue
-    @AppStorage("trimSilence") private var trimSilence = true
-    @AppStorage("autoStopOnSilence") private var autoStopOnSilence = false
-    @AppStorage("transcriptionEngine") private var transcriptionEngine = "auto"
-    @AppStorage("commandModeEnabled") private var commandModeEnabled = false
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("colorScheme") private var colorSchemeRaw = "system"
     private var preferredScheme: ColorScheme? {
         switch colorSchemeRaw { case "light": .light; case "dark": .dark; default: nil }
     }
     private let container: ModelContainer
-    private let hotkeys = CarbonHotkeyMonitor()
-    private let modifierMonitor = ModifierTapMonitor()
-    private let conferenceHotkeys = CarbonHotkeyMonitor(id: 2)
-    private let conferenceModifierMonitor = ModifierTapMonitor()
-    private let filePickerHotkeys = CarbonHotkeyMonitor(id: 3)
-    private let filePickerModifierMonitor = ModifierTapMonitor()
     private let notchRecorder = NotchRecorderController()
     private let contextProvider = WorkspaceContextProvider()
     // Held as properties so they stay alive during async playback.
@@ -70,7 +52,7 @@ struct WhispApp: App {
         do {
             container = try PersistenceController.makeContainer()
         } catch {
-            fatalError("Failed to build the whisp data store: \(error)")
+            Self.reportBrokenStore(error)
         }
         if UserDefaults.standard.object(forKey: "firstLaunch") == nil {
             UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: "firstLaunch")
@@ -82,82 +64,36 @@ struct WhispApp: App {
         self.metricsStore = metricsStore
         self.dictionaryStore = dictionaryStore
 
+        let pipeline = TextPipeline(dictionary: dictionaryStore)
+        let target = DictationTarget()
+
+        var microphone: any AudioCapturer = AVAudioEngineCapturer()
+        #if DEBUG
+        if let path = defaults.string(forKey: "debugDictationAudio") { microphone = DebugDictationCapturer(source: URL(fileURLWithPath: path)) }
+        #endif
+
         // Composition root: wire concrete implementations into the orchestrator.
         let controller = DictationController(
-            capturer: AVAudioEngineCapturer(),
+            capturer: microphone,
             router: TranscriptionBackends.makeRouter(),
             injector: AccessibilityTextInjector(),
             media: NoOpMediaController(),
             vad: EnergyVAD(),
             onSessionComplete: { record in
-                let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-                try? await historyStore.add(text: record.text, durationMs: record.durationMs,
-                                            backend: record.backend, appBundleID: bundleID)
+                do {
+                    try await historyStore.add(text: record.text, durationMs: record.durationMs,
+                                               backend: record.backend, appBundleID: target.bundleID)
+                } catch {
+                    Log.asr.error("saving a dictation failed: \(String(describing: error), privacy: .public)")
+                    Feedback.shared.announce(L10n.text("Couldn't save the dictation to History. Check free disk space."))
+                }
                 try? await metricsStore.record(text: record.text, durationMs: record.durationMs)
             },
-            textPostProcessor: { text in
-                let replacements = (try? await dictionaryStore.enabledReplacements()) ?? []
-                var result = DictionaryProcessor.apply(replacements, to: text)
-                let defaults = UserDefaults.standard
-                let targetID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-                // Resolve the active mode: a specific mode wins outright; "Auto" adapts to the focused
-                // app — an explicit Power Mode rule first, otherwise a per-app-category heuristic.
-                var style = EnhancementStyle(rawValue: defaults.string(forKey: "enhancementStyle") ?? "auto") ?? .auto
-                if style == .auto {
-                    let rules = AppEnhancementRule.decode(defaults.string(forKey: "enhancementAppRules") ?? "[]")
-                    if let ruleRaw = rules.first(where: { $0.bundleID == targetID })?.style,
-                       let ruled = EnhancementStyle(rawValue: ruleRaw), ruled != .auto {
-                        style = ruled
-                    } else {
-                        style = EnhancementStyle.autoStyle(forBundleID: targetID)
-                    }
-                }
-                guard style != .raw else { return result }
-
-                let provider = EnhancementProvider(rawValue: defaults.string(forKey: "enhancementProvider") ?? "openai") ?? .openAI
-                let key = (try? KeychainSecretStore().get(provider.secretKey)) ?? nil
-                let prompt = style == .custom ? (defaults.string(forKey: "enhancementPrompt") ?? "") : (style.prompt ?? "")
-
-                if !defaults.bool(forKey: "forceLocalEnhancement"), let key, !key.isEmpty, !prompt.isEmpty {
-                    // Cloud LLM — used only when a key is set AND the user hasn't picked Local on the dashboard
-                    let model = defaults.string(forKey: "enhancementModel") ?? ""
-                    do {
-                        result = try await URLSessionLLMEnhancer(apiKey: key)
-                            .enhance(result, prompt: prompt, provider: provider.llmProvider(model: model))
-                        Log.asr.info("Cloud enhancement via \(provider.displayName, privacy: .public) (\(style.rawValue, privacy: .public))")
-                    } catch {
-                        // Keep the raw (dictionary-applied) text, but make the failure diagnosable.
-                        Log.asr.error("Live cloud enhancement failed; using raw text: \(error.localizedDescription, privacy: .public)")
-                    }
-                } else if UserDefaults.standard.string(forKey: "localModelID") != nil {
-                    // On-device model downloaded — LocalTextCleaner now; MLX inference plugged in here
-                    result = LocalTextCleaner.clean(result)
-                } else if style == .cleanUp {
-                    result = LocalTextCleaner.clean(result)
-                }
-                return result
-            },
-            vocabularyProvider: {
-                let replacements = (try? await dictionaryStore.enabledReplacements()) ?? []
-                return Array(Set(replacements.map(\.replacement))).filter { !$0.isEmpty }
-            },
-            commandProcessor: { command, selection in
-                // Command Mode: ask the LLM to apply the spoken instruction to the selected text.
-                let defaults = UserDefaults.standard
-                let provider = EnhancementProvider(rawValue: defaults.string(forKey: "enhancementProvider") ?? "openai") ?? .openAI
-                guard !defaults.bool(forKey: "forceLocalEnhancement"),
-                      let key = (try? KeychainSecretStore().get(provider.secretKey)) ?? nil, !key.isEmpty else { return nil }
-                let model = defaults.string(forKey: "enhancementModel") ?? ""
-                let prompt = "You are a precise text editor. Apply the user's instruction to the text below and output ONLY the resulting text — no quotes, no commentary. Instruction: \(command)"
-                do {
-                    return try await URLSessionLLMEnhancer(apiKey: key)
-                        .enhance(selection, prompt: prompt, provider: provider.llmProvider(model: model))
-                } catch {
-                    Log.asr.error("Command-mode enhancement failed: \(error.localizedDescription, privacy: .public)")
-                    return nil
-                }
-            },
+            textPostProcessor: { await pipeline.dictation($0, targetBundleID: target.bundleID) },
+            vocabularyProvider: { (try? await dictionaryStore.vocabulary()) ?? [] },
+            commandProcessor: { command, selection in await pipeline.edit(selection, instruction: command) },
             onCue: { [soundStart, soundStop] cue in
+                if cue == .start { target.bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
                 guard UserDefaults.standard.object(forKey: "playSoundCues") as? Bool ?? true else { return }
                 let sound = cue == .start ? soundStart : soundStop
                 let outputUID = UserDefaults.standard.string(forKey: "audioOutputDeviceUID") ?? ""
@@ -165,41 +101,23 @@ struct WhispApp: App {
                 sound?.volume = 0.5
                 sound?.stop()   // reset so play() always fires, even if previous instance hasn't finished
                 sound?.play()
+            },
+            onNotice: { notice in
+                switch notice {
+                case .noSpeech:          Feedback.shared.announce(L10n.text("No speech was heard. Nothing was inserted."))
+                case .copiedToClipboard: Feedback.shared.announce(L10n.text("Copied. Press ⌘V to paste it."), .success)
+                case .insertionFailed:   Feedback.shared.announce(L10n.text("Couldn't insert the text. You'll find it in History."))
+                case .stillPreparing:    Feedback.shared.announce(L10n.text("The speech engine is still loading. Try again in a moment."))
+                case .commandFailed:     break   // the pipeline has already said why
+                }
             })
         _controller = State(initialValue: controller)
         let fileQueueModel = FileQueueModel(
             queue: TranscriptionQueue(
                 router: TranscriptionBackends.makeRouter(),
-                textPostProcessor: { text in
-                    // Apply the same formatting pipeline as live dictation.
-                    let replacements = (try? await dictionaryStore.enabledReplacements()) ?? []
-                    var result = DictionaryProcessor.apply(replacements, to: text)
-                    let defaults = UserDefaults.standard
-                    let styleRaw = defaults.string(forKey: "enhancementStyle") ?? "auto"
-                    var style = EnhancementStyle(rawValue: styleRaw) ?? .auto
-                    if style == .auto {
-                        let rules = AppEnhancementRule.decode(defaults.string(forKey: "enhancementAppRules") ?? "[]")
-                        style = rules.first.flatMap { EnhancementStyle(rawValue: $0.style) } ?? .cleanUp
-                    }
-                    guard style != .raw else { return result }
-                    let provider = EnhancementProvider(rawValue: defaults.string(forKey: "enhancementProvider") ?? "openai") ?? .openAI
-                    let key = (try? KeychainSecretStore().get(provider.secretKey)) ?? nil
-                    let prompt = style == .custom ? (defaults.string(forKey: "enhancementPrompt") ?? "") : (style.prompt ?? "")
-                    if !defaults.bool(forKey: "forceLocalEnhancement"), let key, !key.isEmpty, !prompt.isEmpty {
-                        let model = defaults.string(forKey: "enhancementModel") ?? ""
-                        do {
-                            result = try await URLSessionLLMEnhancer(apiKey: key)
-                                .enhance(result, prompt: prompt, provider: provider.llmProvider(model: model))
-                            Log.asr.info("File-queue cloud enhancement via \(provider.displayName, privacy: .public)")
-                        } catch {
-                            Log.asr.error("File-queue cloud enhancement failed; using raw text: \(error.localizedDescription, privacy: .public)")
-                        }
-                    } else if style == .cleanUp || defaults.string(forKey: "localModelID") != nil {
-                        result = LocalTextCleaner.clean(result)
-                    }
-                    return result
-                }
-            ))
+                options: { RuntimeSettings.stored.transcriptionOptions },
+                textPostProcessor: { await pipeline.file($0) },
+                turnPostProcessor: { await pipeline.correct($0) }))
         // Consume the queue from app launch, not from a window `.task` (see FileQueueModel.start).
         fileQueueModel.modelContainer = container
         fileQueueModel.start()
@@ -214,14 +132,39 @@ struct WhispApp: App {
         }
 
         // Conference Mode: its own controller, sharing the data store and the notch indicator.
-        let conferenceController = ConferenceController()
-        conferenceController.modelContainer = container
+        var meetingCapturer: any ConferenceCapturing = ConferenceCapturer()
+        var microphoneAllowed: @MainActor () async -> Bool = { await AVAudioEngineCapturer.microphoneAllowed() }
+        #if DEBUG
+        if let path = defaults.string(forKey: "debugMeetingAudio") {   // records from a file: no devices, no permissions
+            meetingCapturer = DebugMeetingCapturer(source: URL(fileURLWithPath: path))
+            microphoneAllowed = { true }
+        }
+        #endif
+        let conferenceController = ConferenceController(container: container, capturer: meetingCapturer,
+                                                        microphoneAllowed: microphoneAllowed,
+                                                        correct: { await pipeline.correct($0) })
         _conferenceController = State(initialValue: conferenceController)
 
         // Always-on notch pill, driven straight off the controllers (not a window's .onChange), so it
         // shows even when whisp runs in the background with its window closed.
-        notchRecorder.attach(dictation: controller, conference: conferenceController)
-        controller.commandModeEnabled = UserDefaults.standard.bool(forKey: "commandModeEnabled")
+        notchRecorder.attach(dictation: controller, conference: conferenceController, files: fileQueueModel)
+        _runtime = State(initialValue: AppRuntime(dictation: controller, conference: conferenceController, files: fileQueueModel))
+    }
+
+    /// Without its database whisp can't keep anything, so it explains and quits instead of crashing.
+    private static func reportBrokenStore(_ error: Error) -> Never {
+        Log.asr.fault("data store failed to open: \(String(describing: error), privacy: .public)")
+        _ = NSApplication.shared
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = L10n.text("whisp can't open its data")
+        alert.informativeText = L10n.text("Your recordings are still on this Mac. Check free disk space and restart whisp.") + "\n\n" + error.localizedDescription
+        alert.addButton(withTitle: L10n.text("Quit"))
+        alert.addButton(withTitle: L10n.text("Show Data in Finder"))
+        if alert.runModal() == .alertSecondButtonReturn, let folder = try? AppConstants.applicationSupportDirectory() {
+            NSWorkspace.shared.activateFileViewerSelecting([folder])
+        }
+        exit(1)
     }
 
     /// Interface language for the SwiftUI scenes. "system" follows macOS; otherwise force en/ru so the
@@ -235,7 +178,9 @@ struct WhispApp: App {
     }
 
     @ViewBuilder private var baseRoot: some View {
-        RootView(selection: $section)
+        RootView(selection: $runtime.section)
+            .environment(runtime)
+            .environment(summaryStore)
             .environmentObject(updaterController)
             .environment(controller)
             .environment(conferenceController)
@@ -244,50 +189,17 @@ struct WhispApp: App {
             .environment(modelStore)
             .environment(\.locale, appLocale)
             .modelContainer(container)
-            .task { await startHotkeys() }
             .task { await startContext() }
-            .task { await startConferenceHotkeys() }
-            .task { await startFilePickerHotkey() }
             .sheet(isPresented: .init(get: { !didOnboard }, set: { if !$0 { didOnboard = true } })) {
                 OnboardingView { didOnboard = true }
                     .environment(onboarding)
+                    .environment(\.locale, appLocale)   // sheets don't inherit it
             }
-            .onReceive(NotificationCenter.default.publisher(for: .whispToggleDictation)) { _ in
-                controller.toggle()
-            }
-    }
-
-    /// Apply-on-change handlers for settings, which are edited in the main window.
-    private func withSettingsHandlers<V: View>(_ view: V) -> some View {
-        view
-            .onChange(of: trimSilence) { applyTranscriptionOptions() }
-            .onChange(of: autoStopOnSilence) { applyTranscriptionOptions() }
-            .onChange(of: transcriptionEngine) { applyTranscriptionOptions() }
-            .onChange(of: commandModeEnabled) { controller.commandModeEnabled = commandModeEnabled }
-            .onChange(of: hotkeyKeyCode) { applyHotkey() }
-            .onChange(of: hotkeyModifiers) { applyHotkey() }
-            .onChange(of: hotkeyMode) { applyHotkey(); applyTranscriptionOptions() }   // re-evaluate auto-stop gating
-            .onChange(of: conferenceHotkeyKeyCode) { applyConferenceHotkey() }
-            .onChange(of: conferenceHotkeyModifiers) { applyConferenceHotkey() }
-            .onChange(of: filePickerHotkeyKeyCode) { applyFilePickerHotkey() }
-            .onChange(of: filePickerHotkeyModifiers) { applyFilePickerHotkey() }
-            .onChange(of: dictationLanguages) { applyTranscriptionOptions() }
-            .onReceive(NotificationCenter.default.publisher(for: .whispHotkeyCaptureBegan)) { _ in
-                suspendHotkeysForCapture()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .whispHotkeyCaptureEnded)) { _ in
-                applyHotkey(); applyConferenceHotkey(); applyFilePickerHotkey()
-            }
-    }
-
-    @ViewBuilder private var mainRoot: some View {
-        withSettingsHandlers(baseRoot)
-            .onAppear { applyTranscriptionOptions() }   // initial apply on launch (once, main window only)
     }
 
     var body: some Scene {
         Window("whisp", id: "main") {
-            mainRoot
+            baseRoot
         }
         .commands {
             CommandGroup(after: .appInfo) {
@@ -295,7 +207,7 @@ struct WhispApp: App {
                     .disabled(!updaterController.canCheckForUpdates)
             }
             CommandGroup(replacing: .appSettings) {
-                OpenSettingsButton(section: $section)
+                OpenSettingsButton(runtime: runtime)
             }
             CommandGroup(replacing: .help) {
                 OpenHelpButton()
@@ -319,111 +231,6 @@ struct WhispApp: App {
         .menuBarExtraStyle(.menu)
     }
 
-    /// ⌥Space toggles dictation. Requires Accessibility permission (requested in onboarding, Phase 10);
-    /// without it the tap fails to create and we simply run without a global hotkey.
-    private func startHotkeys() async {
-        applyHotkey()
-        for await event in hotkeys.events {
-            await controller.handleHotkey(event)
-        }
-    }
-
-    private func applyHotkey() {
-        let mods = HotkeyModifiers(rawValue: hotkeyModifiers)
-        if hotkeyKeyCode < 0 {
-            // Modifier-only: behavior follows the mode (hold to talk / double-tap). Carbon can't
-            // bind a bare modifier, so a flagsChanged monitor drives it instead.
-            hotkeys.stop()
-            modifierMonitor.onEvent = { event in Task { await controller.handleHotkey(event) } }
-            modifierMonitor.start(modifier: mods, mode: hotkeyMode)
-        } else {
-            modifierMonitor.stop()
-            let binding = HotkeyBinding(keyCode: UInt16(hotkeyKeyCode), modifiers: mods)
-            try? hotkeys.start(binding, mode: hotkeyMode)
-        }
-    }
-
-    /// While a ShortcutField records, our own registered hotkeys would swallow the very combo being
-    /// captured (Carbon consumes registered combos before they reach keyDown) — release them all;
-    /// the capture-ended notification re-applies every hotkey from its stored values.
-    private func suspendHotkeysForCapture() {
-        hotkeys.stop(); modifierMonitor.stop()
-        conferenceHotkeys.stop(); conferenceModifierMonitor.stop()
-        filePickerHotkeys.stop(); filePickerModifierMonitor.stop()
-    }
-
-    private func startConferenceHotkeys() async {
-        applyConferenceHotkey()
-        for await event in conferenceHotkeys.events where event == .toggle {
-            conferenceController.toggle()
-        }
-    }
-
-    /// Conference Mode is always a toggle (press to start, press to stop). Mirrors `applyHotkey`:
-    /// a modifier-only chord goes through the flagsChanged monitor; a key combo through Carbon.
-    private func applyConferenceHotkey() {
-        let mods = HotkeyModifiers(rawValue: conferenceHotkeyModifiers)
-        if conferenceHotkeyKeyCode < 0 {
-            conferenceHotkeys.stop()
-            conferenceModifierMonitor.onEvent = { [conferenceController] event in
-                if event == .toggle { conferenceController.toggle() }
-            }
-            conferenceModifierMonitor.start(modifier: mods, mode: .toggle)
-        } else {
-            conferenceModifierMonitor.stop()
-            let binding = HotkeyBinding(keyCode: UInt16(conferenceHotkeyKeyCode), modifiers: mods)
-            try? conferenceHotkeys.start(binding, mode: .toggle)
-        }
-    }
-
-    private func startFilePickerHotkey() async {
-        applyFilePickerHotkey()
-        for await event in filePickerHotkeys.events where event == .toggle {
-            presentFilePicker()
-        }
-    }
-
-    /// Global hotkey to attach an audio/video file for transcription (toggle = fire on press).
-    private func applyFilePickerHotkey() {
-        let mods = HotkeyModifiers(rawValue: filePickerHotkeyModifiers)
-        if filePickerHotkeyKeyCode < 0 {
-            filePickerHotkeys.stop()
-            filePickerModifierMonitor.onEvent = { event in if event == .toggle { Task { @MainActor in self.presentFilePicker() } } }
-            filePickerModifierMonitor.start(modifier: mods, mode: .toggle)
-        } else {
-            filePickerModifierMonitor.stop()
-            let binding = HotkeyBinding(keyCode: UInt16(filePickerHotkeyKeyCode), modifiers: mods)
-            try? filePickerHotkeys.start(binding, mode: .toggle)
-        }
-    }
-
-    /// Opens a Finder file picker for audio/video and enqueues the chosen files for transcription.
-    @MainActor private func presentFilePicker() {
-        NSApp.activate(ignoringOtherApps: true)
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.audio, .mpeg4Audio, .mp3, .wav, .aiff, .movie, .video, .mpeg4Movie, .quickTimeMovie]
-        panel.prompt = "Transcribe"
-        if panel.runModal() == .OK, !panel.urls.isEmpty {
-            fileQueueModel.enqueue(panel.urls)
-            NotificationCenter.default.post(name: .whispOpenFiles, object: nil)
-        }
-    }
-
-    private func applyTranscriptionOptions() {
-        let langs = DictationLanguage.selectedIDs(dictationLanguages).map { Locale(identifier: $0) }
-        controller.options = TranscriptionOptions(
-            languages: langs,
-            useVAD: trimSilence,
-            preferredBackend: TranscriptionBackendID(rawValue: transcriptionEngine))   // "auto" → nil → best-available
-        // Hands-free auto-stop only makes sense for Toggle mode (push-to-talk ends on key release).
-        controller.autoStopOnSilence = autoStopOnSilence && hotkeyMode == .toggle
-        // Warm the resolved backend so the first dictation is instant. Runs on launch (this is
-        // called with initial: true) and re-warms whenever the engine/language changes.
-        controller.prewarm()
-    }
-
     private func startContext() async {
         contextProvider.start()
         for await context in contextProvider.changes {
@@ -433,12 +240,12 @@ struct WhispApp: App {
 }
 
 private struct OpenSettingsButton: View {
-    @Binding var section: RootView.Section?
+    let runtime: AppRuntime
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Button("Settings…") {
-            section = .settings
+            runtime.section = .settings
             openWindow(id: "main")
         }
         .keyboardShortcut(",")
@@ -467,9 +274,10 @@ private struct MenuBarContent: View {
             openWindow(id: "main")
             NSApp.activate(ignoringOtherApps: true)
         }
-        Button(LocalizedStringKey(controller.state == .recording ? "Stop Dictation" : "Start Dictation")) {
+        Button(LocalizedStringKey(controller.state.isCapturing ? "Stop Dictation" : "Start Dictation")) {
             controller.toggle()
         }
+        .disabled(controller.state.isProcessing)
         Menu("Language") {
             ForEach(DictationLanguage.all) { language in
                 Toggle(language.name, isOn: Binding(
@@ -488,14 +296,11 @@ private struct MenuBarContent: View {
             Text(controller.liveText).lineLimit(1)
         }
         Divider()
-        Button(LocalizedStringKey(conference.state == .recording
-                                  ? "Stop Conference Recording"
-                                  : "Start Conference Recording")) {
+        Button(LocalizedStringKey(conference.isRecording ? "Stop Meeting Recording" : "Start Meeting Recording")) {
             conference.toggle()
         }
-        .disabled(conference.state == .transcribing)
-        if conference.state == .recording {
-            Button(LocalizedStringKey(conference.micMuted ? "Unmute Microphone" : "Mute Microphone")) {
+        if conference.isRecording {
+            Button(LocalizedStringKey(conference.micMuted ? "Unmute microphone" : "Mute microphone")) {
                 conference.toggleMute()
             }
         }
@@ -503,6 +308,15 @@ private struct MenuBarContent: View {
         Button("Quit whisp") { NSApplication.shared.terminate(nil) }
             .keyboardShortcut("q")
     }
+}
+
+/// The app being dictated into, remembered at the start: by the end another one may be in front.
+@MainActor
+private final class DictationTarget { var bundleID: String? }
+
+extension DictationController.State {
+    var isCapturing: Bool { self == .preparing || self == .recording }
+    var isProcessing: Bool { self == .transcribing || self == .formatting || self == .injecting }
 }
 
 /// Brings the app and its window forward on launch and on Dock-icon reopen — otherwise the
@@ -529,5 +343,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         NSApp.activate(ignoringOtherApps: true)
         return true   // reopens the window on Dock-icon click
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Logging out or shutting down carries a reason; a question then would hold up the whole Mac.
+        let reason = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))
+        return AppRuntime.current?.shouldTerminate(systemIsShuttingDown: reason != nil) == false ? .terminateCancel : .terminateNow
     }
 }

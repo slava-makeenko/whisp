@@ -1,7 +1,6 @@
 import SwiftUI
 import SwiftData
 import AppKit
-import ApplicationServices
 import WhispCore
 import WhispASR
 import WhispInput
@@ -10,20 +9,19 @@ import WhispPlatform
 struct DashboardView: View {
     @Environment(DictationController.self) private var controller
     @Environment(FileQueueModel.self) private var fileQueue
+    @Environment(AppRuntime.self) private var runtime
     @Query(sort: \SessionMetric.date, order: .reverse) private var metrics: [SessionMetric]
     @Query(sort: \Transcription.createdAt, order: .reverse) private var transcriptions: [Transcription]
 
     @AppStorage("hotkeyKeyCode") private var hotkeyKeyCode = 49
     @AppStorage("hotkeyModifiers") private var hotkeyModifiers = HotkeyModifiers.option.rawValue
     @AppStorage("hotkeyMode") private var hotkeyMode = HotkeyMode.toggle
-    @AppStorage("transcriptionEngine") private var transcriptionEngine = "auto"
     @AppStorage("dictationLanguages") private var dictationLanguages = "en-US"
     @AppStorage("enhancementStyle") private var enhancementStyle = "auto"
     @AppStorage("enhancementProvider") private var enhancementProviderID = "openai"
     @AppStorage("forceLocalEnhancement") private var forceLocalEnhancement = false
 
     @State private var dropTargeted = false
-    @State private var axTrusted = AXIsProcessTrusted()
     @State private var cloudKeyConfigured = false
     @State private var currentDay = Date()
 
@@ -43,7 +41,7 @@ struct DashboardView: View {
                 if controller.state != .idle || !controller.liveText.isEmpty || controller.lastInjection != nil {
                     liveCard
                 }
-                if !axTrusted { accessibilityBanner }
+                if !runtime.accessibilityGranted { accessibilityBanner }
                 statusLine
                 statsRow
                 filesSection
@@ -71,7 +69,6 @@ struct DashboardView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             currentDay = Date()
-            axTrusted = AXIsProcessTrusted()
             refreshCloudKey()
         }
     }
@@ -88,7 +85,7 @@ struct DashboardView: View {
             HStack(spacing: 6) {
                 Text(hotkeyLead)
                 if hotkeyMode == .middleClick {
-                    HotkeyChip(label: String(localized: "Middle mouse"))
+                    HotkeyChip(label: L10n.text("Middle mouse"))
                 } else {
                     ForEach(Array(hotkeyKeycaps.enumerated()), id: \.offset) { _, cap in
                         HotkeyChip(label: cap)
@@ -130,10 +127,12 @@ struct DashboardView: View {
             if mods.contains(.command) { caps.append("⌘") }
             if mods.contains(.option)  { caps.append("⌥") }
             if mods.contains(.control) { caps.append("⌃") }
+            if mods.contains(.shift)   { caps.append("⇧") }
             return caps.isEmpty ? ["fn"] : caps
         }
         if mods.contains(.control) { caps.append("⌃") }
         if mods.contains(.option)  { caps.append("⌥") }
+        if mods.contains(.shift)   { caps.append("⇧") }
         if mods.contains(.command) { caps.append("⌘") }
         caps.append(KeyNames.name(for: keyCode))
         return caps
@@ -149,44 +148,67 @@ struct DashboardView: View {
     private var currentStyle: EnhancementStyle { EnhancementStyle(rawValue: enhancementStyle) ?? .auto }
     private var effectiveCloud: Bool { !forceLocalEnhancement && cloudKeyConfigured }
 
-    private var engineName: String {
-        switch TranscriptionBackendID(rawValue: transcriptionEngine) {
-        case .nativeSpeech: "Apple Speech"
-        case .fluidAudioParakeet: "Parakeet"
-        case .whisper: "WhisperKit"
-        case .whisperCpp: "whisper.cpp"
-        case nil: String(localized: "Auto")
+    /// What the speech engine is really doing, not just which one is chosen.
+    @ViewBuilder private var engineChip: some View {
+        switch controller.engineStatus {
+        case .ready(let id):
+            chip {
+                Circle().fill(Color.green).frame(width: 6, height: 6)
+                Text("\(HistoryView.engineName(id.rawValue)) · on-device")
+            }
+        case .loading:
+            chip {
+                ProgressView().controlSize(.mini)
+                Text("Loading the speech model…")
+            }
+        case .unknown:
+            chip {
+                Circle().fill(Theme.mutedText).frame(width: 6, height: 6)
+                Text("Speech model isn't loaded yet")
+            }
+        case .failed(let reason):
+            Button { runtime.loadEngine() } label: {
+                chip {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
+                    Text("Speech model didn't load. Retry")
+                }
+            }
+            .buttonStyle(.hover(99)).help(L10n.key(reason))
         }
     }
 
-    private var statusLine: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Circle().fill(Color.green).frame(width: 6, height: 6)
-                Text("\(engineName) · on-device")
-            }
+    private func chip<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 6, content: content)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
-            Button {
-                NotificationCenter.default.post(name: .whispOpenSettings, object: nil)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkle").foregroundStyle(Theme.accent)
-                    if currentStyle == .raw {
-                        Text("Enhancement off")
-                    } else {
-                        Text("\(effectiveCloud ? enhancementProvider.displayName : String(localized: "On-device cleanup")) · \(String(localized: String.LocalizationValue(currentStyle.name)))")
+    }
+
+    private var statusLine: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                engineChip
+                Button { runtime.section = .settings } label: {
+                    chip {
+                        if effectiveCloud, currentStyle != .raw, EnhancementHealth.shared.failure != nil {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
+                        } else {
+                            Image(systemName: "sparkle").foregroundStyle(Theme.accent)
+                        }
+                        if currentStyle == .raw {
+                            Text("Enhancement off")
+                        } else {
+                            Text("\(effectiveCloud ? enhancementProvider.displayName : L10n.text("On-device cleanup")) · \(L10n.key(currentStyle.name))")
+                        }
                     }
                 }
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .contentShape(Capsule())
-                .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                .buttonStyle(.hover(99))
+                .help("Enhancement settings")
+                chip { Text(DictationLanguage.summary(dictationLanguages)) }
             }
-            .buttonStyle(.plain)
-            .help("Enhancement settings")
-            Text(DictationLanguage.summary(dictationLanguages))
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+            if effectiveCloud, currentStyle != .raw, let failure = EnhancementHealth.shared.failure {
+                Text("\(failure). Dictations are cleaned up on this Mac meanwhile.")
+                    .foregroundStyle(Theme.danger)
+            }
         }
         .font(.callout)
         .foregroundStyle(Theme.primaryText)
@@ -261,10 +283,10 @@ struct DashboardView: View {
     @ViewBuilder private func injectionStatus(_ outcome: InjectionOutcome) -> some View {
         switch outcome {
         case .inserted(let app):
-            Label(app.map { "Inserted into \($0)" } ?? "Inserted", systemImage: "checkmark.circle.fill")
+            Label(app.map { L10n.text("Inserted into \($0)") } ?? L10n.text("Inserted"), systemImage: "checkmark.circle.fill")
                 .font(.callout.weight(.medium)).foregroundStyle(Theme.secondaryText)
         case .copiedToClipboard:
-            Label("Copied — enable Accessibility to auto-insert", systemImage: "doc.on.clipboard")
+            Label("Copied. Press ⌘V to paste it.", systemImage: "doc.on.clipboard")
                 .font(.callout.weight(.medium)).foregroundStyle(Theme.secondaryText)
         }
     }
@@ -275,8 +297,9 @@ struct DashboardView: View {
         case .preparing:    ("Preparing…", Theme.accent)
         case .recording:    (controller.isSpeaking ? "Listening…" : "Recording…", Theme.accent)
         case .transcribing: ("Transcribing…", Theme.accent)
+        case .formatting:   ("Formatting the text…", Theme.accent)
         case .injecting:    ("Inserting…", Theme.accent)
-        case .error(let m): (m, Theme.secondaryText)
+        case .error(let m): (m, Theme.danger)
         }
         return Label(LocalizedStringKey(text), systemImage: "circle.fill")
             .font(.callout.weight(.semibold))
@@ -288,14 +311,12 @@ struct DashboardView: View {
     private var filesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(LocalizedStringKey(fileQueue.jobs.isEmpty ? "Files" : "Transcribing"))
+                Text("Files")
                     .font(.headline)
                     .foregroundStyle(Theme.primaryText)
                 Spacer()
-                Button("Add file", systemImage: "plus", action: pickFiles)
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
+                Button("Add file", systemImage: "plus") { fileQueue.pickFiles() }
+                    .buttonStyle(.whisp())
             }
 
             if fileQueue.jobs.isEmpty {
@@ -312,11 +333,7 @@ struct DashboardView: View {
                                           style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
                     )
             } else {
-                VStack(spacing: 8) {
-                    ForEach(fileQueue.jobs) { job in
-                        jobRow(job)
-                    }
-                }
+                FileJobsList()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -329,98 +346,8 @@ struct DashboardView: View {
         }
         // Keep the whole section as a drop target, including the queue rows.
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
-            loadURLs(from: providers); return true
+            fileQueue.enqueue(providers); return true
         }
-    }
-
-    @ViewBuilder private func jobRow(_ job: TranscriptionJob) -> some View {
-        if case .running(let progress) = job.state {
-            runningJobRow(job, progress: progress)
-        } else {
-            inactiveJobRow(job)
-        }
-    }
-
-    private func runningJobRow(_ job: TranscriptionJob, progress: Double) -> some View {
-        let progress = min(1, max(0, progress))
-        return HStack(spacing: 12) {
-            Image(systemName: "waveform").foregroundStyle(Theme.accent)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text(job.url.lastPathComponent)
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(Theme.primaryText)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    Text(job.mode == .speakers ? job.stage : String(localized: "Transcribing"))
-                        .font(.callout).foregroundStyle(Theme.secondaryText)
-                        .lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 0)
-                }
-                GeometryReader { geometry in
-                    Capsule().fill(Theme.hairline)
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(Theme.accent)
-                                .frame(width: geometry.size.width * CGFloat(progress))
-                        }
-                }
-                .frame(height: 4)
-                .accessibilityLabel("Transcribing")
-                .accessibilityValue("\(Int(progress * 100))%")
-            }
-            Text("\(Int(progress * 100))%")
-                .font(.callout.monospacedDigit()).foregroundStyle(Theme.secondaryText)
-            Button { fileQueue.remove(job.id) } label: {
-                Image(systemName: "xmark").font(.caption)
-            }
-            .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText)
-            .help("Cancel").accessibilityLabel("Cancel")
-        }
-        .padding(12)
-        .background(Theme.cardBG, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.hairline, lineWidth: 1))
-    }
-
-    @ViewBuilder private func inactiveJobRow(_ job: TranscriptionJob) -> some View {
-        let isDone = { if case .done = job.state { return true } else { return false } }()
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                if isDone {
-                    // Finished: the name becomes a link straight to its saved transcription.
-                    Button { openSavedTranscription(job) } label: {
-                        HStack(spacing: 5) {
-                            Text(job.url.lastPathComponent)
-                                .font(.body.weight(.medium)).lineLimit(1)
-                            Image(systemName: "arrow.up.forward").font(.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(Theme.accent)
-                    }
-                    .buttonStyle(.borderless).help("Open transcription")
-                } else {
-                    Text(job.url.lastPathComponent)
-                        .font(.body.weight(.medium))
-                        .lineLimit(1).foregroundStyle(Theme.primaryText)
-                }
-                Spacer()
-                jobBadge(job.state)
-                if isDone {
-                    Button { fileQueue.remove(job.id) } label: { Image(systemName: "xmark").font(.caption) }
-                        .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText).help("Dismiss")
-                }
-            }
-            if case .failed(let error) = job.state {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(error).font(.subheadline).foregroundStyle(Theme.secondaryText).lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Retry") { fileQueue.retry(job.id) }
-                        .font(.subheadline.weight(.medium)).foregroundStyle(Theme.accent)
-                        .buttonStyle(.borderless)
-                    Button { fileQueue.remove(job.id) } label: { Image(systemName: "xmark").font(.caption) }
-                        .buttonStyle(.borderless).foregroundStyle(Theme.secondaryText)
-                }
-            }
-        }
-        .padding(.vertical, 10)
     }
 
     // MARK: - Today
@@ -436,10 +363,10 @@ struct DashboardView: View {
                     .font(.headline).foregroundStyle(Theme.primaryText)
                 Spacer()
                 Button("Show all history") {
-                    NotificationCenter.default.post(name: .whispOpenHistory, object: nil)
+                    runtime.section = .history
                 }
-                .buttonStyle(.plain).foregroundStyle(Theme.accent)
-                .font(.callout.weight(.semibold))
+                .buttonStyle(.whisp(.link))
+                .font(.callout)
             }
             if recentToday.isEmpty {
                 Text("No dictations today. Use your shortcut to start talking.")
@@ -474,7 +401,7 @@ struct DashboardView: View {
                     NSWorkspace.shared.open(url)
                 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.whisp())
         }
     }
 
@@ -507,46 +434,16 @@ struct DashboardView: View {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
-    private func pickFiles() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.audio, .mpeg4Audio, .mp3, .wav, .aiff, .movie, .video, .mpeg4Movie, .quickTimeMovie]
-        if panel.runModal() == .OK { fileQueue.enqueue(panel.urls) }
-    }
-
-    /// Opens the Files tab on the transcription saved for this finished job.
-    private func openSavedTranscription(_ job: TranscriptionJob) {
-        NotificationCenter.default.post(name: .whispOpenFiles, object: fileQueue.recordID(for: job.id))
-    }
-
-    private func loadURLs(from providers: [NSItemProvider]) {
-        for provider in providers {
-            provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
-                guard let data = item as? Data,
-                      let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
-                DispatchQueue.main.async { self.fileQueue.enqueue([url]) }
-            }
-        }
-    }
-
-    @ViewBuilder private func jobBadge(_ state: TranscriptionJob.State) -> some View {
-        switch state {
-        case .queued:           Text("Queued").font(.subheadline).foregroundStyle(Theme.mutedText)
-        case .running(let p):   Text("\(Int(p * 100))%").font(.subheadline.monospacedDigit()).foregroundStyle(Theme.accent)
-        case .done:             Label("Done", systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(Theme.secondaryText)
-        case .failed:           Label("Failed", systemImage: "xmark.circle.fill").font(.subheadline).foregroundStyle(Theme.secondaryText)
-        }
-    }
 }
 
 private struct RecentRow: View {
     let date: Date
     let text: String
     let appBundleID: String?
+    @State private var hovering = false
 
     private var sourceAppName: String {
-        guard let appBundleID else { return String(localized: "Unknown app") }
+        guard let appBundleID else { return L10n.text("Unknown app") }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appBundleID) else {
             return appBundleID
         }
@@ -570,15 +467,14 @@ private struct RecentRow: View {
                 .font(.callout).foregroundStyle(Theme.secondaryText)
                 .lineLimit(1)
                 .frame(maxWidth: 100, alignment: .trailing)
+            Button("Copy dictation", systemImage: "doc.on.doc") { Feedback.shared.copy(text) }
+                .labelStyle(.iconOnly).buttonStyle(.whisp(.quiet)).help("Copy dictation")
+                .opacity(hovering ? 1 : 0.35)
+                .padding(.vertical, -4)
         }
         .padding(.vertical, 12)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2, perform: copy)
-        .contextMenu { Button("Copy", action: copy) }
-    }
-
-    private func copy() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        .hoverWash(10, outset: 8)
+        .onHover { hovering = $0 }
+        .contextMenu { Button("Copy") { Feedback.shared.copy(text) } }
     }
 }

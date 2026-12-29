@@ -20,6 +20,25 @@ public struct SessionRecord: Sendable {
 /// A short audible cue played at the boundaries of a recording (start / stop).
 public enum SoundCue: Sendable { case start, stop }
 
+/// Something the user should hear about although the session itself didn't fail.
+public enum DictationNotice: Sendable, Equatable {
+    case noSpeech              // nothing recognizable was said
+    case commandFailed         // Command Mode returned no edit; the selection is untouched
+    case copiedToClipboard     // the text couldn't be typed and waits on the clipboard
+    case insertionFailed       // the text could neither be typed nor copied
+    case stillPreparing        // the hotkey was pressed again while the engine is loading
+}
+
+/// Whether the speech engine can take a dictation right now.
+public enum EngineStatus: Sendable, Equatable {
+    case unknown
+    case loading
+    case ready(TranscriptionBackendID)
+    case failed(String)
+}
+
+enum DictationFailure: Error { case timedOut }
+
 /// Central orchestrator: record → (VAD) → transcribe → inject, with media ducking around
 /// the session. `@MainActor` so it binds directly to the UI; heavy work is delegated to the
 /// injected services (an actor-backed capturer, the transcription router, etc.).
@@ -31,6 +50,7 @@ public final class DictationController {
         case preparing
         case recording
         case transcribing
+        case formatting
         case injecting
         case error(String)
     }
@@ -44,6 +64,7 @@ public final class DictationController {
     public private(set) var recordingStartedAt: Date?   // for the elapsed-time indicator
     public private(set) var lastInjection: InjectionOutcome?   // result of the last text insertion
     public private(set) var successfulInsertionCount = 0
+    public private(set) var engineStatus: EngineStatus = .unknown
 
     @ObservationIgnored private let capturer: any AudioCapturer
     @ObservationIgnored private let router: TranscriptionRouter
@@ -57,6 +78,13 @@ public final class DictationController {
     @ObservationIgnored public var preferredOptions: TranscriptionOptions?
 
     @ObservationIgnored private var startInFlight = false
+    /// Work from an abandoned session must not touch the next one.
+    @ObservationIgnored private var sessionID = 0
+    /// The speech of the current session, kept until it is recognized so a failed pass can be repeated.
+    @ObservationIgnored private var sessionAudio: [AudioChunk] = []
+    /// How long recognition may take for a recording of the given length before the session is given
+    /// up. Without a limit one hung engine call would leave the hotkey dead until a restart.
+    @ObservationIgnored public var transcriptionTimeout: (_ recordedSeconds: Double) -> Duration = { .seconds(max(60, $0 * 2)) }
     @ObservationIgnored private var forwardTask: Task<Void, Never>?
     @ObservationIgnored private var consumeTask: Task<Void, Never>?
     @ObservationIgnored private var levelTask: Task<Void, Never>?
@@ -75,6 +103,7 @@ public final class DictationController {
     @ObservationIgnored private let commandProcessor: (@MainActor (String, String) async -> String?)?
     /// Optional audible cues for record start / stop (wired to NSSound in the app layer).
     @ObservationIgnored private let onCue: (@MainActor (SoundCue) -> Void)?
+    @ObservationIgnored private let onNotice: (@MainActor (DictationNotice) -> Void)?
     /// When true, dictating with text selected runs it as a voice command instead of inserting.
     @ObservationIgnored public var commandModeEnabled = false
     /// Hands-free: end the session automatically on the first natural pause (wired for Toggle mode).
@@ -93,7 +122,8 @@ public final class DictationController {
                 textPostProcessor: (@MainActor (String) async -> String)? = nil,
                 vocabularyProvider: (@MainActor () async -> [String])? = nil,
                 commandProcessor: (@MainActor (String, String) async -> String?)? = nil,
-                onCue: (@MainActor (SoundCue) -> Void)? = nil) {
+                onCue: (@MainActor (SoundCue) -> Void)? = nil,
+                onNotice: (@MainActor (DictationNotice) -> Void)? = nil) {
         self.capturer = capturer
         self.router = router
         self.injector = injector
@@ -106,6 +136,7 @@ public final class DictationController {
         self.vocabularyProvider = vocabularyProvider
         self.commandProcessor = commandProcessor
         self.onCue = onCue
+        self.onNotice = onNotice
     }
 
     /// UI entry point: start when idle, stop when recording.
@@ -133,7 +164,8 @@ public final class DictationController {
     private func recoverAndStart() async {
         if case .error = state { state = .idle }
         guard state == .idle else { return }
-        try? await startDictation()
+        guard !startInFlight else { onNotice?(.stillPreparing); return }
+        try? await startDictation()   // a failure is in `state`
     }
 
     /// Pre-load the backend resolved from the current options so the first dictation doesn't stall on
@@ -141,18 +173,21 @@ public final class DictationController {
     /// is idempotent, so a later session reuses the warm handle. Call at launch and whenever the
     /// engine/model changes. No-op while a session is active; queued warms run serially.
     public func prewarm() {
+        if case .error = state { state = .idle }   // retrying after a failed dictation
         guard state == .idle else { return }
         let previous = prewarmTask
         prewarmTask = Task { @MainActor [weak self] in
             await previous?.value   // serialize: never run two prepare() calls concurrently
             guard let self, self.state == .idle else { return }
             let opts = self.preferredOptions ?? self.options
+            self.engineStatus = .loading
             do {
-                let backend = try await self.router.select(for: opts)
-                guard self.state == .idle else { return }   // a session claimed the engine — it owns prepare
-                try await backend.prepare(opts)
+                // The same fallback order a session uses, so the status names the engine that will answer.
+                let backend = try await self.router.prepareFirstReady(for: opts)
                 self.selectedBackend = backend.id
+                self.engineStatus = .ready(backend.id)
             } catch {
+                self.engineStatus = .failed(Self.friendlyError(error))
                 Log.asr.error("backend prewarm failed: \(error.localizedDescription, privacy: .public)")
             }
         }
@@ -163,6 +198,9 @@ public final class DictationController {
         startInFlight = true
         defer { startInFlight = false }
         state = .preparing   // claim synchronously; blocks re-entrant starts
+        sessionID += 1
+        sessionAudio = []
+        lastInjection = nil
         await injector.captureFocus()   // pin the target field + caret at the moment dictation starts
         if commandModeEnabled, let selection = await injector.readSelection(), !selection.isEmpty {
             sessionMode = .command       // text is selected → treat this dictation as an edit command
@@ -194,15 +232,19 @@ public final class DictationController {
         // dead-ending the session; the mic only opens once one is ready.
         let backend: any TranscriptionService
         do {
-            backend = try await prepareFirstAvailable(for: effectiveOptions)
+            backend = try await router.prepareFirstReady(for: effectiveOptions) { id, error in
+                Log.asr.error("backend \(id.rawValue, privacy: .public) prepare failed; trying next: \(error.localizedDescription, privacy: .public)")
+            }
             selectedBackend = backend.id
+            engineStatus = .ready(backend.id)
         } catch {
+            engineStatus = .failed(Self.friendlyError(error))
             await media.resume()
             // Surface a readable reason (offline first-run model download is the common case) rather
             // than silently dropping back to idle — recoverAndStart swallows the throw, so the .error
             // state is what the user actually sees.
             guard state == .preparing, !Task.isCancelled else { state = .idle; return }
-            state = .error(Self.friendlyPrepareError(error))
+            state = .error(Self.friendlyError(error))
             throw error
         }
         guard state == .preparing, !Task.isCancelled else { await media.resume(); state = .idle; return }   // stopped while preparing
@@ -215,7 +257,8 @@ public final class DictationController {
         } catch {
             await capturer.stop()
             await media.resume()
-            state = .idle
+            guard state == .preparing else { state = .idle; return }   // cancelled meanwhile
+            state = .error(Self.friendlyError(error))
             throw error
         }
 
@@ -265,6 +308,7 @@ public final class DictationController {
                 } else {
                     slice = all[...]
                 }
+                self?.sessionAudio = Array(slice)
                 for chunk in slice { fwdContinuation.yield(chunk) }
                 fwdContinuation.finish()
             } catch {
@@ -273,14 +317,22 @@ public final class DictationController {
         }
 
         let opts = effectiveOptions
+        let session = sessionID
         consumeTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                for try await event in backend.stream(forwarded, options: opts) {
-                    self.handle(event)
+                do {
+                    for try await event in backend.stream(forwarded, options: opts) { self.handle(event) }
+                } catch {
+                    // The words are already recorded: give the engine a second chance before losing them.
+                    guard self.state == .transcribing, !self.sessionAudio.isEmpty, !Task.isCancelled else { throw error }
+                    Log.asr.error("recognition failed, retrying once: \(String(describing: error), privacy: .public)")
+                    for try await event in backend.stream(Self.replay(self.sessionAudio), options: opts) { self.handle(event) }
                 }
+                guard session == self.sessionID, !Task.isCancelled else { return }
                 await self.finishTranscription()
             } catch {
+                guard session == self.sessionID, !Task.isCancelled else { return }
                 await self.fail(error)
             }
         }
@@ -314,7 +366,17 @@ public final class DictationController {
             await capturer.stop()   // finishes the capture stream → drains the pipeline
             transcribeStartedAt = .now   // audio fully captured → decode begins (latency telemetry)
             onCue?(.stop)           // "recording stopped" cue, after the mic is closed (no bleed)
+            let session = sessionID
+            let limit = transcriptionTimeout(Date.now.timeIntervalSince(sessionStart ?? .now))
+            let watchdog = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: limit)
+                guard !Task.isCancelled, let self, self.sessionID == session, self.state == .transcribing else { return }
+                self.consumeTask?.cancel()
+                await self.fail(DictationFailure.timedOut)
+            }
             await pending?.value    // wait for transcription + injection to complete
+            watchdog.cancel()
+            await watchdog.value    // if it fired, let it finish settling the state
         default:
             break
         }
@@ -330,39 +392,33 @@ public final class DictationController {
         return decision
     }
 
-    /// Prepares the first ready backend that loads successfully, falling through to the next on
-    /// failure. Throws the last error (or `.noBackendAvailable`) if none prepare.
-    private func prepareFirstAvailable(for options: TranscriptionOptions) async throws -> any TranscriptionService {
-        let candidates = await router.orderedReadyBackends(for: options)
-        guard !candidates.isEmpty else { throw TranscriptionError.noBackendAvailable }
-        var lastError: Error?
-        for candidate in candidates {
-            do {
-                try await candidate.prepare(options)
-                return candidate
-            } catch {
-                lastError = error
-                Log.asr.error("backend \(candidate.id.rawValue, privacy: .public) prepare failed; trying next: \(error.localizedDescription, privacy: .public)")
-            }
-        }
-        throw lastError ?? TranscriptionError.noBackendAvailable
-    }
-
-    /// Maps a backend prepare/availability failure to a short, user-facing reason. The first-run
-    /// model download failing offline is the common case and gets an actionable message.
-    nonisolated static func friendlyPrepareError(_ error: Error) -> String {
-        if let te = error as? TranscriptionError {
-            switch te {
-            case .noBackendAvailable, .modelMissing:
-                return "No speech engine is ready. Open Settings → Dictation to choose one."
-            case .cancelled:
-                return "Dictation cancelled."
-            }
+    /// Maps any failure to a short reason the user can act on. The texts are fixed strings, so the UI
+    /// can translate them; the raw error goes to the log.
+    public nonisolated static func friendlyError(_ error: Error) -> String {
+        switch error {
+        case TranscriptionError.noBackendAvailable, TranscriptionError.modelMissing:
+            return "No speech engine is ready. Open Settings → General to choose one."
+        case TranscriptionError.cancelled:
+            return "Dictation cancelled."
+        case CaptureError.permissionDenied:
+            return "whisp can't hear you: microphone access is off in System Settings → Privacy & Security."
+        case is CaptureError:
+            return "Couldn't open the microphone. Check the input device in Settings → Audio."
+        case DictationFailure.timedOut:
+            return "Recognition took too long and was stopped. Please try again."
+        default: break
         }
         if (error as NSError).domain == NSURLErrorDomain {
             return "Couldn't download the speech model — check your connection and try again."
         }
-        return "Couldn't start the speech engine. Please try again."
+        return "Speech recognition failed. Please try again."
+    }
+
+    private nonisolated static func replay(_ chunks: [AudioChunk]) -> AudioStream {
+        let (stream, continuation) = AudioStream.makeStream()
+        for chunk in chunks { continuation.yield(chunk) }
+        continuation.finish()
+        return stream
     }
 
     /// First chunk index ≈ `seconds` of audio before `idx` — a device-independent leading pre-roll
@@ -393,11 +449,15 @@ public final class DictationController {
         if let t = transcribeStartedAt {
             Log.asr.info("decode latency \(Int(Date.now.timeIntervalSince(t) * 1000))ms (backend \(self.selectedBackend?.rawValue ?? "?", privacy: .public))")
         }
-        state = .injecting
-        if !finalText.isEmpty {
+        if finalText.allSatisfy(\.isWhitespace) {
+            onNotice?(.noSpeech)
+        } else {
+            state = .formatting
             switch sessionMode {
             case .dictation:
                 let text = await textPostProcessor?(finalText) ?? finalText
+                guard !text.allSatisfy(\.isWhitespace) else { onNotice?(.noSpeech); break }   // only "um"s
+                state = .injecting
                 await injectResult(text)
                 let duration = Int(Date.now.timeIntervalSince(sessionStart ?? .now) * 1000)
                 await onSessionComplete?(SessionRecord(text: text, durationMs: duration,
@@ -405,11 +465,15 @@ public final class DictationController {
             case .command:
                 // finalText is the spoken instruction; apply it to the selection and replace it.
                 if let edited = await commandProcessor?(finalText, commandSelection), !edited.isEmpty {
+                    state = .injecting
                     await injectResult(edited)
+                } else {
+                    onNotice?(.commandFailed)
                 }
             }
         }
         sessionMode = .dictation
+        sessionAudio = []
         await media.resume()
         forwardTask?.cancel()
         forwardTask = nil
@@ -430,15 +494,18 @@ public final class DictationController {
         level = 0
         recordingStartedAt = nil
         isSpeaking = false
-        state = .error(String(describing: error))
+        sessionAudio = []
+        state = .error(Self.friendlyError(error))
     }
 
     private func injectResult(_ text: String) async {
         do {
             lastInjection = try await injector.inject(text, strategy: nil)
             if case .inserted? = lastInjection { successfulInsertionCount += 1 }
+            else { onNotice?(.copiedToClipboard) }
         } catch {
             lastInjection = nil
+            onNotice?(.insertionFailed)
             Log.input.error("Injection failed: \(String(describing: error), privacy: .public)")
         }
     }

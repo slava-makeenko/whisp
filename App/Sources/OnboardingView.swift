@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import WhispCore
 import WhispPlatform
@@ -36,11 +37,20 @@ struct OnboardingView: View {
         }
         .frame(minWidth: 640, minHeight: 640)
         .task { await onboarding.refresh() }
-        .onChange(of: page) { _, new in
-            if new == 1 { micLevel.start() } else { micLevel.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await onboarding.refresh() }   // back from System Settings
         }
+        .onChange(of: page) { _, new in
+            if new != 1 { micLevel.stop() } else if microphoneGranted { micLevel.start() }
+        }
+        // Not before access is granted: opening the microphone would bring up the system prompt unasked.
+        .onChange(of: microphoneGranted) { _, granted in if granted, page == 1 { micLevel.start() } }
         .onDisappear { micLevel.stop() }
         .animation(.easeInOut(duration: 0.28), value: page)
+    }
+
+    private var microphoneGranted: Bool {
+        onboarding.steps.contains { $0.permission == .microphone && $0.status == .granted }
     }
 
     // MARK: - Pages
@@ -71,16 +81,16 @@ struct OnboardingView: View {
         featurePage(
             icon: "person.2.wave.2", title: "Record meetings",
             subtitle: "Press your Meeting hotkey to capture your mic **and** the system audio of any call — Meet, Zoom, Telemost. On stop, whisp transcribes it and can tell participants apart.",
-            highlight: "Conference",
+            highlight: "Meetings",
             bullets: ["No bot joins the call — it records locally",
                       "Speaker modes in Settings → Audio: Mono · Duo · Speakers",
-                      "Find recordings + transcripts in the Conference tab"])
+                      "Find recordings and transcripts in Meetings"])
     }
 
     private var filesPage: some View {
         featurePage(
             icon: "doc.text", title: "Transcribe audio & video",
-            subtitle: "Drag an audio or video file onto the **Transcribe Files** card on Home — whisp extracts the audio, transcribes it with a live progress bar, and saves it to Files.",
+            subtitle: "Drag an audio or video file onto **Home** or **Files** — whisp extracts the audio, transcribes it with a live progress bar, and saves it to Files.",
             highlight: "Files",
             bullets: ["Audio (.mp3 .wav .m4a…) and video (.mp4 .mov…)",
                       "Rename, open the original, or delete — per transcription",
@@ -104,7 +114,7 @@ struct OnboardingView: View {
                             HStack(alignment: .top, spacing: 8) {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.callout).foregroundStyle(Theme.accent)
-                                Text(b).font(.body).foregroundStyle(Theme.mutedText)
+                                Text(LocalizedStringKey(b)).font(.body).foregroundStyle(Theme.mutedText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -122,9 +132,9 @@ struct OnboardingView: View {
                     Image(systemName: icon).font(.system(size: 24)).foregroundStyle(Theme.accent)
                 }
             }
-            Text(title).font(.geist(size: 28, weight: .semibold, design: .rounded)).foregroundStyle(Theme.primaryText)
+            Text(LocalizedStringKey(title)).font(.geist(size: 28, weight: .semibold, design: .rounded)).foregroundStyle(Theme.primaryText)
             if let subtitle {
-                Text(subtitle).font(.title3).foregroundStyle(Theme.secondaryText)
+                Text(LocalizedStringKey(subtitle)).font(.title3).foregroundStyle(Theme.secondaryText)
                     .multilineTextAlignment(.center).frame(maxWidth: 440)
             }
         }
@@ -138,13 +148,18 @@ struct OnboardingView: View {
                 .foregroundStyle(step.status == .granted ? Color.green : Theme.mutedText)
                 .font(.title2.weight(.semibold))
             VStack(alignment: .leading, spacing: 2) {
-                Text(step.title).foregroundStyle(Theme.primaryText).font(.title3.weight(.semibold))
-                Text(step.detail).foregroundStyle(Theme.secondaryText).font(.subheadline)
+                Text(LocalizedStringKey(step.title)).foregroundStyle(Theme.primaryText).font(.title3.weight(.semibold))
+                Text(LocalizedStringKey(step.detail)).foregroundStyle(Theme.secondaryText).font(.subheadline)
             }
             Spacer()
             if step.status != .granted {
-                Button("Grant") { Task { await onboarding.request(step) } }
-                Button("Settings") { onboarding.openSettings(step) }.buttonStyle(.link)
+                // macOS asks only once: after a refusal the switch in System Settings is the only way.
+                if step.permission == .microphone, step.status == .denied {
+                    Button("Open Settings") { onboarding.openSettings(step) }.buttonStyle(.whisp(.prominent))
+                } else {
+                    Button("Grant") { Task { await onboarding.request(step) } }.buttonStyle(.whisp(.prominent))
+                    Button("Settings") { onboarding.openSettings(step) }.buttonStyle(.whisp(.link))
+                }
             }
         }
         .padding(14)
@@ -184,15 +199,15 @@ struct OnboardingView: View {
             }
             HStack {
                 Button("Back") { page -= 1 }
-                    .buttonStyle(.plain).foregroundStyle(Theme.secondaryText)
+                    .buttonStyle(.whisp(.quiet))
                     .opacity(page == 0 ? 0 : 1).disabled(page == 0)
                 Spacer()
                 if page == lastPage {
                     Button("Get Started", action: onContinue)
-                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .buttonStyle(.whisp(.prominent))
                 } else {
                     Button("Continue") { page += 1 }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .buttonStyle(.whisp(.prominent))
                 }
             }
             .frame(maxWidth: 460)
@@ -206,7 +221,7 @@ private struct SidebarMock: View {
     let highlight: String
     private let rows: [(title: String, symbol: String)] = [
         ("Home", "house"), ("History", "clock"), ("Files", "doc.text"),
-        ("Conference", "person.2.wave.2"), ("Power Mode", "bolt"),
+        ("Meetings", "person.2.wave.2"), ("Power Mode", "bolt"),
     ]
 
     var body: some View {
@@ -222,7 +237,7 @@ private struct SidebarMock: View {
                 HStack(spacing: 9) {
                     Image(systemName: row.symbol).font(.callout)
                         .foregroundStyle(on ? Theme.accent : Theme.secondaryText).frame(width: 16)
-                    Text(row.title).font(.callout.weight(on ? .semibold : .regular))
+                    Text(LocalizedStringKey(row.title)).font(.callout.weight(on ? .semibold : .regular))
                         .foregroundStyle(on ? Theme.primaryText : Theme.secondaryText)
                     Spacer(minLength: 0)
                 }

@@ -3,12 +3,6 @@ import Foundation
 
 extension Notification.Name {
     static let whispToggleDictation = Notification.Name("com.slavamakeenko.whisp.toggleDictation")
-    static let whispOpenSettings    = Notification.Name("com.slavamakeenko.whisp.openSettings")
-    static let whispOpenHistory     = Notification.Name("com.slavamakeenko.whisp.openHistory")
-    static let whispOpenPowerMode   = Notification.Name("com.slavamakeenko.whisp.openPowerMode")
-    /// Posted with a `FileTranscription.id` (UUID) as `object` to open the Files tab on that record.
-    static let whispOpenFiles       = Notification.Name("com.slavamakeenko.whisp.openFiles")
-    static let whispOpenConference  = Notification.Name("com.slavamakeenko.whisp.openConference")
     static let whispCloudKeyChanged = Notification.Name("com.slavamakeenko.whisp.cloudKeyChanged")
     /// Posted while a ShortcutField is capturing, so the app suspends its global hotkeys — otherwise
     /// an already-registered combo is consumed by Carbon and can never be re-captured.

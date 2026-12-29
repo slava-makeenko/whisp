@@ -14,17 +14,11 @@ public enum ConferenceEchoCleaningError: LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .stereoRecordingRequired:
-            "Echo cleaning needs a Conference recording with separate mic and system channels."
+            "This recording has a single channel, so the other side can't be told apart from your voice."
         case .identicalChannels:
-            "This recording has identical mic and system channels, so AEC3 has no separate echo reference. Recordings made with the updated Conference capture are supported."
-        case .cannotCreateAudioFormat:
-            "Could not create the audio format used for echo cleaning."
-        case .cannotCreateProcessor:
-            "Could not start the WebRTC AEC3 processor."
-        case .audioOperation(let operation, let status):
-            "Audio operation \(operation) failed (\(status))."
-        case .processingFailed:
-            "WebRTC AEC3 could not process an audio frame."
+            "Both channels of this recording are identical, so the other side can't be told apart from your voice."
+        case .cannotCreateAudioFormat, .cannotCreateProcessor, .audioOperation, .processingFailed:
+            "The echo couldn't be removed. The original recording is unchanged."
         }
     }
 }

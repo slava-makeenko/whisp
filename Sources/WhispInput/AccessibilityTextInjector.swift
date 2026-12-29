@@ -14,8 +14,9 @@ public enum InjectionError: Error, Sendable {
 /// manual runs across apps, not headless tests (AX injection needs Accessibility permission).
 @MainActor
 public final class AccessibilityTextInjector: TextInjector {
-    /// Delay before restoring the pasteboard, giving the target app time to read ⌘V.
-    private let pasteboardRestoreDelay: Duration = .milliseconds(250)
+    /// How long the user's own clipboard stays replaced, giving a slow target app time to read ⌘V.
+    private let pasteboardRestoreDelay: Duration = .seconds(1)
+    private var pasteboardRestore: Task<Void, Never>?
 
     /// The element + caret + app captured at dictation start, so the result lands where the user began.
     private var capturedElement: AXUIElement?
@@ -82,8 +83,7 @@ public final class AccessibilityTextInjector: TextInjector {
         // Insertion needs Accessibility; without it AX and the synthesized ⌘V both fail silently.
         // Put the text on the clipboard so it isn't lost, surface the system prompt once, and report.
         guard AXIsProcessTrusted() else {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            copyToClipboard(text)
             if !didPromptAX {
                 didPromptAX = true
                 _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
@@ -91,43 +91,44 @@ public final class AccessibilityTextInjector: TextInjector {
             return .copiedToClipboard
         }
 
-        // If we pinned a target at dictation start, insert there (re-activating its app if focus
-        // drifted) — works even for Electron/web apps that reject AX text, via keystrokes.
-        if capturedApp != nil || capturedElement != nil {
-            return try await injectIntoPinnedTarget(text)
-        }
-
+        guard let strategy else { return await injectIntoPinnedTarget(text) }
         let app = NSWorkspace.shared.frontmostApplication?.localizedName
         switch strategy {
         case .axInsertText:    try setAX(text, attribute: kAXSelectedTextAttribute)
         case .axSetValue:      try setAX(text, attribute: kAXValueAttribute)
         case .synthKeystrokes: try typeUnicode(text)
         case .pasteboardPaste: try await paste(text)
-        case nil:
-            // Auto: AX insert at cursor, fall back to pasteboard paste.
-            do { try setAX(text, attribute: kAXSelectedTextAttribute) }
-            catch { try await paste(text) }
         }
         return .inserted(app: app)
     }
 
-    /// Inserts into the element/app captured at dictation start. Native fields take AX text directly
-    /// (clean, no clipboard); otherwise bring the target app forward and paste — ⌘V works everywhere.
-    private func injectIntoPinnedTarget(_ text: String) async throws -> InjectionOutcome {
-        let app = capturedApp
+    /// Pastes into the app captured at dictation start, bringing it forward if focus drifted. ⌘V works
+    /// across native apps, terminals, web and Electron, where AX text and typed unicode silently no-op.
+    /// When the app is gone or won't come forward, the text goes to the clipboard instead: pasting
+    /// into whatever is in front and reporting success would lose it.
+    private func injectIntoPinnedTarget(_ text: String) async -> InjectionOutcome {
+        let target = capturedApp
         capturedElement = nil
         capturedApp = nil
         capturedRange = nil
 
-        // Bring the target forward so the paste lands in it, not in whisp.
-        if let app, !app.isActive {
-            app.activate()
-            try? await Task.sleep(for: .milliseconds(150))
+        guard let target, !target.isTerminated else { return copyToClipboard(text) }
+        if !target.isActive {
+            target.activate()
+            for _ in 0..<20 where !target.isActive { try? await Task.sleep(for: .milliseconds(50)) }
+            guard target.isActive else { return copyToClipboard(text) }
+            try? await Task.sleep(for: .milliseconds(100))   // let it restore its focused field
         }
-        // Paste via ⌘V — reliable across native apps, terminals (Warp), web and Electron, where
-        // AX text-set and synthesized unicode keystrokes silently no-op.
-        try await paste(text)
-        return .inserted(app: app?.localizedName)
+        do { try await paste(text) } catch { return copyToClipboard(text) }
+        return .inserted(app: target.localizedName)
+    }
+
+    @discardableResult
+    private func copyToClipboard(_ text: String) -> InjectionOutcome {
+        pasteboardRestore?.cancel()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        return .copiedToClipboard
     }
 
     // MARK: - Accessibility
@@ -150,6 +151,7 @@ public final class AccessibilityTextInjector: TextInjector {
 
     private func paste(_ text: String) async throws {
         let pasteboard = NSPasteboard.general
+        await pasteboardRestore?.value   // the previous paste still holds the user's clipboard
         let snapshot = pasteboard.pasteboardItems?.map { item -> NSPasteboardItem in
             let copy = NSPasteboardItem()
             for type in item.types {
@@ -165,9 +167,15 @@ public final class AccessibilityTextInjector: TextInjector {
         pasteboard.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
         try postCommandV()
 
-        try? await Task.sleep(for: pasteboardRestoreDelay)
-        pasteboard.clearContents()
-        if let snapshot, !snapshot.isEmpty { pasteboard.writeObjects(snapshot) }
+        let ours = pasteboard.changeCount
+        pasteboardRestore = Task { [pasteboardRestoreDelay] in
+            try? await Task.sleep(for: pasteboardRestoreDelay)
+            // Leave it alone if something else was copied in the meantime.
+            guard !Task.isCancelled, pasteboard.changeCount == ours else { return }
+            pasteboard.clearContents()
+            if let snapshot, !snapshot.isEmpty { pasteboard.writeObjects(snapshot) }
+        }
+        try? await Task.sleep(for: .milliseconds(150))
     }
 
     private func postCommandV() throws {

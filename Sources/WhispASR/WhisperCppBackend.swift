@@ -26,13 +26,12 @@ public final class WhisperCppBackend: TranscriptionService, @unchecked Sendable 
     }
 
     public func prepare(_ options: TranscriptionOptions) async throws {
-        guard whisper == nil else { return }
+        // Set on every call: the language may have changed in Settings since the model was loaded.
+        let language = options.pinnedLanguageCode.flatMap(WhisperLanguage.init(rawValue:)) ?? .auto
+        if let whisper { whisper.params.language = language; return }
         let modelFile = try await downloadedModel()
         let params = WhisperParams.default
-        if let code = options.pinnedLanguageCode,   // nil (0 or >1 languages) → leave .auto
-           let lang = WhisperLanguage(rawValue: code) {
-            params.language = lang
-        }
+        params.language = language
         whisper = Whisper(fromFileURL: modelFile, withParams: params)
     }
 
@@ -74,7 +73,9 @@ public final class WhisperCppBackend: TranscriptionService, @unchecked Sendable 
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let dest = dir.appendingPathComponent(modelName)
         if FileManager.default.fileExists(atPath: dest.path) { return dest }
-        let (tmp, _) = try await URLSession.shared.download(from: remoteURL)
+        let (tmp, response) = try await URLSession.shared.download(from: remoteURL)
+        // An error page saved as the model would break this engine for good.
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tmp, to: dest)
         return dest

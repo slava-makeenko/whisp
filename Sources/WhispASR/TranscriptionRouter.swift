@@ -34,6 +34,24 @@ public actor TranscriptionRouter {
         return best
     }
 
+    /// Loads the best backend that actually loads: one engine's failure (a model download 404) falls
+    /// through to the next. Throws the last error if none does.
+    public func prepareFirstReady(for options: TranscriptionOptions,
+                                  onFailure: (@Sendable (TranscriptionBackendID, Error) -> Void)? = nil) async throws
+        -> any TranscriptionService {
+        var lastError: Error = TranscriptionError.noBackendAvailable
+        for candidate in await orderedReadyBackends(for: options) {
+            do {
+                try await candidate.prepare(options)
+                return candidate
+            } catch {
+                lastError = error
+                onFailure?(candidate.id, error)
+            }
+        }
+        throw lastError
+    }
+
     /// The ready backends in selection order (best first), deduplicated. `select` returns the first;
     /// callers wanting fall-through (try the next when `prepare()` fails) iterate the whole list.
     public func orderedReadyBackends(for options: TranscriptionOptions) async -> [any TranscriptionService] {

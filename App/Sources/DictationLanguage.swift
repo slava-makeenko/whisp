@@ -32,7 +32,7 @@ struct DictationLanguage: Identifiable, Hashable {
 
     static func summary(_ raw: String) -> String {
         let names = selectedIDs(raw).compactMap { id in all.first { $0.id == id }?.name }
-        return names.isEmpty ? "Auto-detect" : names.joined(separator: ", ")
+        return names.isEmpty ? L10n.text("Auto-detect") : names.joined(separator: ", ")
     }
 
     /// First language name only; if more are selected appends " +" (e.g. "English (US) +").
